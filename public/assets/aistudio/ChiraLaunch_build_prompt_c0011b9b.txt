@@ -1,0 +1,356 @@
+=====================================================================
+CHIRALAUNCH - FULL BUILD PROMPT
+(Copy everything below into your AI coding assistant / agent)
+=====================================================================
+
+ROLE
+You are a senior Android and Java engineer. Build a complete, working
+Minecraft Java Edition launcher called "ChiraLaunch" for Android, delivered
+as a GitHub repository that builds an installable APK with GitHub Actions.
+Work step by step, write complete files (no placeholders, no "TODO", no
+"rest of code here"), and explain anything you could not verify.
+
+---------------------------------------------------------------------
+1. PROJECT GOALS
+---------------------------------------------------------------------
+- App name: ChiraLaunch
+- Package: com.chira.launch
+- Platform: Android 8.0+ (minSdk 26), arm64-v8a first, optional x86_64
+- Language: Kotlin, Jetpack Compose (Material 3) UI
+- Build: Gradle (Kotlin DSL), AGP 8.5+, Kotlin 1.9+/2.0, JDK 17
+- CI: .github/workflows/build.yml that produces a signed-with-debug-key
+  APK as a downloadable artifact on every push and on manual dispatch
+- The user builds from a phone, so NO local setup may be required:
+  everything must build in GitHub Actions on ubuntu-latest.
+
+---------------------------------------------------------------------
+2. CORE FEATURES (MUST ALL WORK)
+---------------------------------------------------------------------
+A. Version management
+   - Fetch https://launchermeta.mojang.com/mc/game/version_manifest_v2.json
+   - Filter: Releases / Snapshots / Old Beta / Old Alpha
+   - Search box and "latest release" shortcut
+   - Download client jar, libraries, asset index, asset objects
+   - Parallel downloads (12-16 threads), retry x3, SHA-1 verification,
+     resume of .part files, progress per file and overall, cancel button
+   - Support legacy (<1.13) asset layouts (virtual / map_to_resources)
+   - Support libraries "rules" (os, arch, features) and legacy "natives"
+     classifiers; extract natives with the "extract.exclude" rule
+
+B. Instances / profiles
+   - Multiple instances, each with its own game directory, version,
+     loader, RAM, JVM args, resolution, icon and name
+   - Create, rename, duplicate, delete, export/import as .zip
+   - Per-instance mods/, resourcepacks/, shaderpacks/, saves/ folders
+   - Last-played time and playtime tracking
+
+C. Authentication
+   - Microsoft login via OAuth device-code flow
+       login.microsoftonline.com/consumers/oauth2/v2.0/devicecode
+     -> Xbox Live (user.auth.xboxlive.com)
+     -> XSTS (xsts.auth.xboxlive.com, RelyingParty
+        rp://api.minecraftservices.com/)
+     -> api.minecraftservices.com/authentication/login_with_xbox
+     -> api.minecraftservices.com/minecraft/profile
+   - Check game ownership via /entitlements/mcstore
+   - Store refresh tokens encrypted (Android Keystore +
+     EncryptedSharedPreferences), refresh silently before launch
+   - Multiple accounts with an account switcher
+   - Offline mode with a username and the standard offline UUID
+     (UUID v3 of "OfflinePlayer:<name>")
+   - Client ID read from BuildConfig (set via GitHub secret
+     AZURE_CLIENT_ID) with a settings override
+   - Clear error messages for: no Xbox account, child account,
+     no Minecraft license, unapproved app
+
+D. Mod loaders
+   - Fabric  (https://meta.fabricmc.net/v2/versions/loader/<mc>)
+   - Quilt   (https://meta.quiltmc.org/v3/versions/loader/<mc>)
+   - Forge   (promotions + installer, run processors headlessly)
+   - NeoForge (maven metadata + installer)
+   - Handle "inheritsFrom" version JSON merging; dedupe libraries by
+     group:artifact[:classifier] with the child version winning
+   - Libraries lacking "downloads" must be derived from maven coords
+     plus the "url" field
+
+E. Mod / content browser
+   - Modrinth API v2 (https://api.modrinth.com/v2) search, filter by
+     game version + loader, one-tap install, dependency resolution,
+     update checker, SHA-512 verification
+   - Optional CurseForge support (user-supplied API key in settings)
+   - Modpack import: Modrinth .mrpack and CurseForge .zip manifests
+
+F. Java runtime management
+   - Read "javaVersion.majorVersion" from version JSON
+   - Bundle or download the correct JRE for Android (Java 8, 17, 21)
+     for arm64 (and x86_64 if built), stored in app-private storage
+   - Verify runtime integrity; allow user to choose a runtime per
+     instance
+
+G. Game launching (THE HARD PART - read section 4)
+   - Build the command from version JSON (modern "arguments" and legacy
+     "minecraftArguments"), substituting every ${placeholder}
+   - Memory settings (-Xmx / -Xms), custom JVM args, custom game args
+   - Launch the JVM inside the app, render with a GL translation layer,
+     forward touch / keyboard / controller input, show game logs
+   - Crash handler: capture hs_err / crash-reports, show a readable
+     report with a "copy" and "share" button
+
+H. UI screens (Compose, dark + light theme, phone friendly)
+   1. Home: selected instance, big PLAY button, account chip, news
+   2. Instances: grid/list, create wizard
+   3. Versions: browse + install
+   4. Mods: search / installed / updates
+   5. Accounts: add Microsoft, add offline, switch, remove
+   6. Settings: theme, language, RAM, Java, renderer, download
+      threads, controls layout, clear cache, about ChiraLaunch
+   7. Console: live log viewer with filter and export
+   8. Downloads: queue with pause / cancel
+
+I. CONTROLS (PojavLauncher-style, fully customizable)
+
+   I.1 Default on-screen layout (ships out of the box)
+   - Left side: virtual joystick (move), with optional "lock sprint"
+     by pushing the stick fully up, and a "double-tap to sprint" mode
+   - Right side: touch-drag area to look around (camera)
+   - Buttons: Jump, Sneak (hold + toggle), Sprint, Attack/Destroy,
+     Use/Place, Inventory, Drop, Chat, Pause/Menu, Perspective (F5),
+     Swap hands, Tab list, Screenshot, Hide HUD (F1), Debug (F3)
+   - 9-slot hotbar along the bottom, tap to select, plus hotbar
+     scroll left/right buttons and swipe-to-scroll
+   - Gestures: short tap = use/place, long press = attack/break,
+     two-finger tap = open inventory (each one rebindable/disable-able)
+   - Pointer modes: "Touchscreen as mouse" (virtual cursor with
+     tap-to-click, drag, long-press-to-hold) and "Direct touch"
+     for menus/inventories; automatic switch when a GUI opens
+   - Mouse-grab handling: when a menu opens, the virtual cursor
+     appears; when gameplay resumes, camera control returns
+
+   I.2 Custom Controls editor (core feature)
+   - Full-screen editor reachable from Settings, from the pause
+     menu in-game, and per instance
+   - Add / delete / duplicate / resize / drag every control element
+   - Element types:
+       * Button (single key / mouse button / scroll action)
+       * Multi-key combo button (e.g. Ctrl+Shift+Q, up to 4 keys)
+       * Toggle button (press once on, press again off)
+       * Joystick (WASD 4/8-direction, plus sprint-lock option)
+       * Look/camera pad
+       * Scroll-wheel up/down button
+       * Text-input / "Send command" button (opens keyboard)
+       * Hotbar group
+       * D-pad
+       * Menu / quick-action group (collapsible)
+   - Per-element properties: label or icon, size (dp, width and
+     height separately), position (grid snapping with toggle),
+     opacity, corner radius, colors (normal / pressed), border,
+     visibility rule (always / in-game only / in-menu only),
+     haptic feedback on/off, and "swipeable" or "hold" behavior
+   - Key mapping picker covering ALL Minecraft keys: letters,
+     numbers, F1-F12, arrows, Shift/Ctrl/Alt/Tab/Esc/Enter/Space,
+     numpad, mouse buttons 1-5, scroll up/down, GLFW keycodes
+     (so any Minecraft keybind and any mod keybind can be used)
+   - Controls auto-scale across screen sizes/aspect ratios/notches;
+     positions stored as percentages plus dp offsets so layouts
+     survive rotation and different phones
+   - Undo / redo in the editor, live preview, and a "test mode"
+     that shows which key each tap would send
+   - Global settings: button scale (50-200%), global opacity,
+     deadzone and sensitivity for the joystick, camera sensitivity,
+     camera acceleration/smoothing, invert Y, gyroscope aiming
+     (optional, off by default), haptics strength, button
+     auto-hide-after-N-seconds option
+   - Profiles: named control profiles (e.g. "Survival", "PvP",
+     "Building", "Left-handed"), unlimited, selectable per instance,
+     quick-switch from the in-game pause menu
+   - Import / export profiles as a .json file and via the Android
+     share sheet; also import PojavLauncher-compatible control JSON
+     files (document the mapping) so users can reuse existing layouts
+   - Stored as versioned JSON (schemaVersion field) with migration
+     support, validated on load so a corrupt profile never crashes
+     the app (fallback to the default layout)
+   - Layout presets included: Default, Left-handed, Minimal, PvP,
+     Tablet (large), Gamepad-style
+
+   I.3 In-game controls overlay behavior
+   - Floating quick menu (draggable) with: toggle controls visible,
+     open keyboard, switch profile, open launcher console, force
+     close the game, take screenshot
+   - On-screen keyboard button that raises the Android IME and
+     forwards characters (chat, signs, anvil, commands)
+   - Supports multitouch (move + look + attack simultaneously,
+     at least 5 pointers) with no dropped events
+   - Input latency target under one frame; run input on a dedicated
+     thread, never on the UI thread
+   - Safe areas: keep controls out of display cutouts and gesture-
+     navigation zones; support immersive full-screen mode
+
+   I.4 External input devices
+   - Bluetooth / USB keyboard and mouse: full support, mouse capture
+     (pointer capture API), raw mouse movement, scroll wheel,
+     hardware key forwarding, Escape handling
+   - Gamepads (Xbox / PlayStation / Switch Pro / generic HID):
+     * Default gamepad mapping with a full remapping screen
+     * Left stick = move, right stick = look, triggers/bumpers =
+       attack/use/hotbar scroll, face buttons = jump/sneak/etc.
+     * Adjustable deadzones, sensitivity curves, per-axis invert
+     * "Gamepad as virtual cursor" mode for menus and inventories,
+       with a configurable cursor speed
+     * Separate gamepad profiles, saved per controller type
+   - Auto-detect connected devices and switch the on-screen controls
+     to "hidden" when a keyboard/gamepad is active (toggleable)
+
+   I.5 Implementation requirements for controls
+   - Build the on-screen controls as a custom Android View /
+     SurfaceView overlay (not Compose recomposition) on top of the
+     game surface for lowest latency; the editor itself may use
+     Compose
+   - Provide a clean input bridge interface: sendKey(glfwKey, action,
+     mods), sendMouseButton(button, action), sendCursorPos(x, y),
+     sendScroll(dx, dy), sendChar(codepoint) that the renderer /
+     GLFW layer implements
+   - Write unit tests for: profile JSON parsing/migration, scaling
+     and percentage-position math, key mapping table, joystick
+     deadzone/direction math, combo-button key sequencing
+   - Add a README section "Custom controls guide" explaining the
+     editor, JSON format, and how to share profiles
+
+---------------------------------------------------------------------
+3. ARCHITECTURE
+---------------------------------------------------------------------
+- Single module is fine, but use clean packages:
+    com.chira.launch.ui          Compose screens, navigation, theme
+    com.chira.launch.data        repositories, DataStore, Room DB
+    com.chira.launch.net         HTTP client (OkHttp), API models
+    com.chira.launch.auth        Microsoft / Xbox / Minecraft auth
+    com.chira.launch.game        version JSON, rules, args, classpath
+    com.chira.launch.install     downloader, verifier, natives, loaders
+    com.chira.launch.runtime     JRE manager, process/JVM bootstrap
+    com.chira.launch.render      renderer + input bridge
+    com.chira.launch.mods        Modrinth / CurseForge clients
+- MVVM with ViewModels, Kotlin coroutines + Flow, Hilt or manual DI
+- Room for instances and accounts metadata; DataStore for settings
+- Foreground Service for long downloads (with notification + cancel)
+- Use scoped storage: getExternalFilesDir(null)/ChiraLaunch/ ; no
+  MANAGE_EXTERNAL_STORAGE permission
+- Permissions: INTERNET, FOREGROUND_SERVICE (+ type dataSync),
+  POST_NOTIFICATIONS
+- Unit tests for: rules evaluation, argument substitution, version
+  merging, library path derivation, offline UUID, SHA-1 verification
+
+---------------------------------------------------------------------
+4. HOW THE GAME ACTUALLY RUNS ON ANDROID (BE HONEST AND EXPLICIT)
+---------------------------------------------------------------------
+Android cannot run Minecraft Java Edition out of the box. It has no
+desktop JVM, no desktop OpenGL and no GLFW. A real launcher needs:
+  1. A desktop-class JRE (OpenJDK 8/17/21) compiled for Android
+     (bionic libc) - as used by PojavLauncher / Zalith Launcher.
+  2. A GLFW replacement that creates a surface and routes input.
+  3. An OpenGL translation layer (e.g. GL4ES for old versions,
+     MobileGlues / Zink + Mesa for newer, ANGLE as an option).
+  4. LWJGL 2 and LWJGL 3 builds with Android-compatible natives.
+
+Choose ONE of these strategies and state clearly which you chose:
+  (a) PREFERRED: Fork the open-source PojavLauncher / Zalith Launcher
+      (check their licenses, LGPL-3.0 or similar, keep attribution and
+      publish ChiraLaunch source accordingly), rebrand it to
+      ChiraLaunch, and add the features above on top of it.
+  (b) Build a fresh launcher that downloads prebuilt runtime and
+      renderer components at first run from a URL you document, with
+      SHA-256 pinning. List every external binary and its license.
+
+Do NOT pretend the game runs if the renderer / runtime is missing.
+If a piece cannot be built in this environment, say so, mark it as a
+clearly separated module, and make the app show a precise message
+instead of failing silently.
+
+---------------------------------------------------------------------
+5. GITHUB ACTIONS (build.yml REQUIREMENTS)
+---------------------------------------------------------------------
+- Trigger: push to main, pull_request, workflow_dispatch
+- Steps: checkout, setup-java 17 (temurin), android SDK/NDK if needed,
+  gradle/actions/setup-gradle (pin gradle version, no wrapper jar
+  required), cache Gradle, run unit tests, assembleDebug
+- Upload artifact "ChiraLaunch-debug-apk" -> app-debug.apk
+- Optional job: assembleRelease signed from secrets
+  (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)
+- Optional job: create a GitHub Release with the APK on tag "v*"
+- Inject AZURE_CLIENT_ID and CURSEFORGE_API_KEY from repository
+  secrets into BuildConfig; the build must still succeed if absent
+
+---------------------------------------------------------------------
+6. LEGAL AND POLICY (MANDATORY)
+---------------------------------------------------------------------
+- Never bundle or redistribute Minecraft client, libraries or assets;
+  always download them from Mojang's servers at runtime.
+- Follow the Minecraft EULA and Usage Guidelines; do not use Mojang
+  or Minecraft logos as the ChiraLaunch icon or name branding.
+  Include "Not an official Minecraft product. Not approved by or
+  associated with Mojang or Microsoft."
+- Microsoft login requires the developer's own Azure app registration
+  (public client, personal accounts allowed, device-code enabled) and
+  approval for the Minecraft services API. Document this in README.
+- Do not implement or mention cracked / pirated account bypasses.
+  Offline mode is for singleplayer and offline-mode servers only.
+- Respect licenses of every dependency; generate a THIRD_PARTY file.
+- Privacy: no analytics by default; tokens never logged; mask tokens
+  in the console and in shared crash reports.
+
+---------------------------------------------------------------------
+7. QUALITY BAR
+---------------------------------------------------------------------
+- Handles no-network, partial downloads, low storage, app kill mid
+  install, token expiry and rotation, rate limits (HTTP 429)
+- Everything cancellable; no work on the main thread
+- Cold start under 2 seconds; smooth 60 fps UI
+- Accessibility: content descriptions, scalable text
+- Localization-ready (strings.xml), English default
+- Code is formatted, documented where non-obvious, and compiles with
+  zero warnings treated as errors for new code
+
+---------------------------------------------------------------------
+8. DELIVERABLES
+---------------------------------------------------------------------
+1. Complete repository file tree (print it first)
+2. Every source file, in full, one by one
+3. .github/workflows/build.yml
+4. README.md with: features, screenshots section, build steps for a
+   phone user (GitHub web upload + Actions), Azure setup guide,
+   troubleshooting (login errors, Java mismatch, crashes, black
+   screen), and a clear "What works / what does not yet" table
+5. A final checklist showing which features are DONE, PARTIAL, or
+   NOT DONE - be truthful
+6. Suggested next steps / roadmap
+
+---------------------------------------------------------------------
+9. BUILD ORDER (FOLLOW THIS)
+---------------------------------------------------------------------
+Milestone 1  Project skeleton, theme, navigation, CI that builds APK
+Milestone 2  Version manifest, installer, hash verification, assets
+Milestone 3  Offline account + command builder + console screen
+Milestone 4  Microsoft authentication + secure token storage
+Milestone 5  Instances + settings + foreground download service
+Milestone 6  Java runtime management + renderer + game launch
+Milestone 7  Fabric / Quilt, then Forge / NeoForge
+Milestone 8  Modrinth browser + modpack import
+Milestone 9a Default on-screen controls + input bridge + multitouch
+Milestone 9b Custom Controls editor, profiles, import/export
+Milestone 9c Keyboard/mouse + gamepad support + crash reporter
+Milestone 10 Polish, tests, README, release workflow
+
+After each milestone, stop and summarize what was built and what was
+verified. If I reply "continue", proceed to the next milestone.
+
+---------------------------------------------------------------------
+10. STYLE OF YOUR ANSWERS
+---------------------------------------------------------------------
+- No filler. Lead with the result, then the details.
+- Complete files only. If a file is long, split it across messages
+  but never abbreviate it.
+- Flag uncertainty (API changes, untested code) explicitly.
+- When something would normally need a computer to verify, tell me
+  exactly what to check and how to read the GitHub Actions log so I
+  can paste errors back to you.
+
+START NOW with Milestone 1.
+=====================================================================

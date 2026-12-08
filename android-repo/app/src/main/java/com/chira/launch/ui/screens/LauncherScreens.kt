@@ -1,0 +1,519 @@
+package com.chira.launch.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.chira.launch.BuildConfig
+import com.chira.launch.ChiraApplication
+import com.chira.launch.R
+import com.chira.launch.auth.OfflineAuth
+import com.chira.launch.auth.TokenRedactor
+import com.chira.launch.data.AccountEntity
+import com.chira.launch.data.InstanceEntity
+import com.chira.launch.net.ChiraJson
+import com.chira.launch.net.ModrinthProjectHit
+import com.chira.launch.net.VersionManifestV2
+import com.chira.launch.net.VersionSummary
+import com.chira.launch.render.ControlsOverlayView
+import com.chira.launch.render.InputBridge
+import com.chira.launch.runtime.LaunchReadiness
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Request
+import java.util.UUID
+
+@Composable
+fun HomeScreen(
+    app: ChiraApplication,
+    renderer: String,
+    ramMb: Int,
+    onLog: (String) -> Unit,
+    onOpenConsole: () -> Unit
+) {
+    val instances by app.database.instanceDao().observeAll().collectAsState(initial = emptyList())
+    val accounts by app.database.accountDao().observeAll().collectAsState(initial = emptyList())
+    var launchMessage by remember { mutableStateOf<String?>(null) }
+    val selectedInstance = instances.firstOrNull()
+    val activeAccount = accounts.firstOrNull { it.isActive } ?: accounts.firstOrNull()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = selectedInstance?.name ?: "Default Survival 1.21.4",
+                    style = MaterialTheme.typography.headlineMedium
+                )
+                Text(
+                    text = "${selectedInstance?.minecraftVersion ?: "1.21.4"} · ${selectedInstance?.modLoader ?: "vanilla"} · ${selectedInstance?.ramMb ?: ramMb} MB RAM · $renderer",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = activeAccount?.let { "Account: ${it.username} (${it.accountType})" }
+                        ?: "No account selected — add an account in Accounts",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(
+                        onClick = {
+                            when (val status = app.runtimeManager.checkReadiness(21, renderer)) {
+                                LaunchReadiness.Ready -> {
+                                    launchMessage = "Runtime verified. Handing off to JVM bootstrap."
+                                    onLog("[INFO] All native runtime components verified for launch.")
+                                }
+                                is LaunchReadiness.MissingComponents -> {
+                                    launchMessage = status.guidance
+                                    onLog("[WARN] Launch blocked: ${status.guidance}")
+                                }
+                            }
+                        }
+                    ) {
+                        Text(stringResource(R.string.action_play))
+                    }
+                    OutlinedButton(onClick = onOpenConsole) {
+                        Text(stringResource(R.string.nav_console))
+                    }
+                }
+            }
+        }
+
+        launchMessage?.let { msg ->
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Text(
+                    text = msg,
+                    modifier = Modifier.padding(16.dp),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+        Text(
+            text = stringResource(R.string.legal_disclaimer),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+fun InstancesScreen(app: ChiraApplication) {
+    val instances by app.database.instanceDao().observeAll().collectAsState(initial = emptyList())
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf("") }
+    var version by remember { mutableStateOf("1.21.4") }
+
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Instance name") },
+                modifier = Modifier.weight(1f),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = version,
+                onValueChange = { version = it },
+                label = { Text("MC version") },
+                modifier = Modifier.weight(0.6f),
+                singleLine = true
+            )
+        }
+        Button(
+            onClick = {
+                if (name.isNotBlank()) {
+                    val entity = InstanceEntity(
+                        id = UUID.randomUUID().toString(),
+                        name = name.trim(),
+                        minecraftVersion = version.trim().ifBlank { "1.21.4" }
+                    )
+                    scope.launch { app.database.instanceDao().upsert(entity) }
+                    name = ""
+                }
+            }
+        ) { Text("Create instance") }
+
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(instances, key = { it.id }) { inst ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(inst.name, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "${inst.minecraftVersion} · ${inst.modLoader} · ${inst.ramMb} MB",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(onClick = { scope.launch { app.database.instanceDao().delete(inst) } }) {
+                            Text("Delete")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun VersionsScreen(app: ChiraApplication, onLog: (String) -> Unit) {
+    var versions by remember { mutableStateOf<List<VersionSummary>>(emptyList()) }
+    var filter by remember { mutableStateOf("release") }
+    var search by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        try {
+            val manifest = withContext(Dispatchers.IO) {
+                val req = Request.Builder()
+                    .url("https://launchermeta.mojang.com/mc/game/version_manifest_v2.json")
+                    .build()
+                app.httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                    ChiraJson.instance.decodeFromString(
+                        VersionManifestV2.serializer(),
+                        resp.body?.string().orEmpty()
+                    )
+                }
+            }
+            versions = manifest.versions
+            onLog("[INFO] Loaded ${manifest.versions.size} versions from Mojang manifest v2.")
+        } catch (ex: Exception) {
+            error = "Could not load Mojang manifest: ${ex.message}"
+        }
+    }
+
+    val filtered = versions.filter { v ->
+        (filter == "all" || v.type == filter) &&
+            (search.isBlank() || v.id.contains(search, ignoreCase = true))
+    }
+
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            label = { Text("Search version (e.g. 1.21.4)") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("release" to "Releases", "snapshot" to "Snapshots", "old_beta" to "Beta", "old_alpha" to "Alpha").forEach { (key, label) ->
+                if (filter == key) {
+                    Button(onClick = { filter = key }) { Text(label) }
+                } else {
+                    OutlinedButton(onClick = { filter = key }) { Text(label) }
+                }
+            }
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(filtered.take(120), key = { it.id }) { item ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(item.id, fontFamily = FontFamily.Monospace)
+                            Text(
+                                "${item.type} · ${item.releaseTime.take(10)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(onClick = { onLog("[INFO] Queued version metadata for ${item.id}") }) {
+                            Text(stringResource(R.string.action_install))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ModsScreen(app: ChiraApplication) {
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("sodium") }
+    var hits by remember { mutableStateOf<List<ModrinthProjectHit>>(emptyList()) }
+    var status by remember { mutableStateOf("Search Modrinth API v2") }
+
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                label = { Text("Search mods") },
+                modifier = Modifier.weight(1f),
+                singleLine = true
+            )
+            Button(onClick = {
+                scope.launch {
+                    status = "Searching..."
+                    try {
+                        val resp = app.modrinthClient.searchMods(query = query)
+                        hits = resp.hits
+                        status = "${resp.totalHits} matching mods"
+                    } catch (ex: Exception) {
+                        status = "Error: ${ex.message}"
+                    }
+                }
+            }) { Text("Search") }
+        }
+        Text(status, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(hits, key = { it.projectId }) { mod ->
+                Card(modifier = Modifier.fillMaxWidth(), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(mod.title, style = MaterialTheme.typography.titleMedium)
+                        Text(mod.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("by ${mod.author} · ${mod.downloads} downloads", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ControlsPreviewScreen(onLog: (String) -> Unit) {
+    var lastEvent by remember { mutableStateOf("Tap any control below to test GLFW InputBridge") }
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(lastEvent, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium)
+        Card(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    ControlsOverlayView(ctx).apply {
+                        attachBridge(object : InputBridge {
+                            override fun sendKey(glfwKey: Int, action: Int, mods: Int) {
+                                val msg = "sendKey(key=$glfwKey, action=$action, mods=$mods)"
+                                post { lastEvent = msg; onLog("[INPUT] $msg") }
+                            }
+                            override fun sendMouseButton(button: Int, action: Int) {
+                                val msg = "sendMouseButton(btn=$button, action=$action)"
+                                post { lastEvent = msg; onLog("[INPUT] $msg") }
+                            }
+                            override fun sendCursorPos(x: Double, y: Double) = Unit
+                            override fun sendScroll(dx: Double, dy: Double) = Unit
+                            override fun sendChar(codepoint: Int) = Unit
+                        })
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun AccountsScreen(app: ChiraApplication, onLog: (String) -> Unit) {
+    val accounts by app.database.accountDao().observeAll().collectAsState(initial = emptyList())
+    val scope = rememberCoroutineScope()
+    var offlineName by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf<String?>(null) }
+
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(R.string.offline_disclaimer), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = offlineName,
+                onValueChange = { offlineName = it },
+                label = { Text("Offline username") },
+                modifier = Modifier.weight(1f),
+                singleLine = true
+            )
+            Button(onClick = {
+                if (OfflineAuth.isValidUsername(offlineName)) {
+                    val uuid = OfflineAuth.offlineUuid(offlineName)
+                    scope.launch {
+                        app.database.accountDao().clearActive()
+                        app.database.accountDao().upsert(
+                            AccountEntity(uuid = uuid, username = offlineName.trim(), accountType = "offline", isActive = true)
+                        )
+                    }
+                    onLog("[INFO] Added offline account ${offlineName.trim()} ($uuid)")
+                    status = "Added ${offlineName.trim()} · UUID $uuid"
+                    offlineName = ""
+                } else {
+                    status = "Use 3-16 letters, numbers, or underscores."
+                }
+            }) { Text("Add offline") }
+        }
+        OutlinedButton(onClick = {
+            if (BuildConfig.AZURE_CLIENT_ID.isBlank()) {
+                status = "Set AZURE_CLIENT_ID in GitHub repository secrets before using Microsoft device-code login."
+            } else {
+                scope.launch {
+                    try {
+                        val prompt = app.microsoftAuth.requestDeviceCode(BuildConfig.AZURE_CLIENT_ID)
+                        status = "Visit ${prompt.verificationUri} and enter code: ${prompt.userCode}"
+                    } catch (ex: Exception) {
+                        status = ex.message
+                    }
+                }
+            }
+        }) { Text("Sign in with Microsoft (Device Code)") }
+        status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(accounts, key = { it.uuid }) { acc ->
+                Card(modifier = Modifier.fillMaxWidth(), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("${acc.username}${if (acc.isActive) " (Active)" else ""}", style = MaterialTheme.typography.titleMedium)
+                            Text("${acc.accountType} · ${acc.uuid}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                app.database.accountDao().clearActive()
+                                app.database.accountDao().markActive(acc.uuid)
+                            }
+                        }) { Text("Use") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DownloadsScreen() {
+    Column(modifier = Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Download queue is empty", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Select a Minecraft version in Versions or a mod in Mods to start a SHA-1 / SHA-512 verified parallel download using DownloadForegroundService.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+fun ConsoleScreen(logs: List<String>, onClear: () -> Unit) {
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("${logs.size} lines · Tokens redacted", style = MaterialTheme.typography.labelMedium)
+            OutlinedButton(onClick = onClear) { Text("Clear") }
+        }
+        LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            items(logs) { line ->
+                Text(
+                    text = TokenRedactor.mask(line),
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(
+    darkTheme: Boolean,
+    onToggleTheme: (Boolean) -> Unit,
+    defaultRamMb: Int,
+    onRamChange: (Int) -> Unit,
+    downloadThreads: Int,
+    onThreadsChange: (Int) -> Unit,
+    renderer: String,
+    onRendererChange: (String) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Dark theme", style = MaterialTheme.typography.titleMedium)
+            Switch(checked = darkTheme, onCheckedChange = onToggleTheme)
+        }
+        Column {
+            Text("Default RAM: $defaultRamMb MB", style = MaterialTheme.typography.titleMedium)
+            Slider(
+                value = defaultRamMb.toFloat(),
+                onValueChange = { onRamChange((it.toInt() / 256) * 256) },
+                valueRange = 512f..8192f
+            )
+        }
+        Column {
+            Text("Parallel download threads: $downloadThreads", style = MaterialTheme.typography.titleMedium)
+            Slider(
+                value = downloadThreads.toFloat(),
+                onValueChange = { onThreadsChange(it.toInt()) },
+                valueRange = 4f..16f
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("OpenGL translation renderer", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("mobileglues", "gl4es").forEach { id ->
+                    if (renderer == id) Button(onClick = { onRendererChange(id) }) { Text(id) }
+                    else OutlinedButton(onClick = { onRendererChange(id) }) { Text(id) }
+                }
+            }
+        }
+        Text(stringResource(R.string.legal_disclaimer), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}

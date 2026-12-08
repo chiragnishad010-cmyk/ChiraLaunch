@@ -1,0 +1,6 @@
+{
+  "name": "ChiraLaunch",
+  "description": "Minecraft Java Edition launcher workspace for Android with live Mojang manifest, Modrinth browser, custom PojavLauncher-style controls studio, and downloadable Kotlin/Compose GitHub Actions APK repository.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

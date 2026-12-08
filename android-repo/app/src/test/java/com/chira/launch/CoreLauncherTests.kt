@@ -1,0 +1,180 @@
+package com.chira.launch
+
+import com.chira.launch.auth.OfflineAuth
+import com.chira.launch.auth.TokenRedactor
+import com.chira.launch.game.LaunchCommandBuilder
+import com.chira.launch.game.LaunchContext
+import com.chira.launch.game.RuleEnvironment
+import com.chira.launch.install.HashVerifier
+import com.chira.launch.net.LibraryEntry
+import com.chira.launch.net.OsRule
+import com.chira.launch.net.RuleEntry
+import com.chira.launch.net.VersionMetadata
+import com.chira.launch.render.ControlProfileSerializer
+import com.chira.launch.render.ControlsMath
+import com.chira.launch.render.GlfwKeys
+import com.chira.launch.render.InputBridge
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class CoreLauncherTests {
+
+    @Test
+    fun offlineUuidMatchesMinecraftStandard() {
+        // Known RFC 4122 v3 MD5 of "OfflinePlayer:Notch"
+        assertEquals("b50ad385-829d-3141-a216-7e7d7539ba7f", OfflineAuth.offlineUuid("Notch"))
+        assertTrue(OfflineAuth.isValidUsername("Chira_01"))
+        assertFalse(OfflineAuth.isValidUsername("no spaces"))
+    }
+
+    @Test
+    fun tokenRedactorMasksSensitiveValues() {
+        val line = "Authorization: Bearer eyJhbGciOi.secret.token --accessToken tok_123456789"
+        val masked = TokenRedactor.mask(line, listOf("myCustomSecret"))
+        assertFalse(masked.contains("eyJhbGciOi"))
+        assertFalse(masked.contains("tok_123456789"))
+        assertTrue(masked.contains("[REDACTED]"))
+    }
+
+    @Test
+    fun rulesEvaluationHonorsOsAndDisallow() {
+        val rules = listOf(
+            RuleEntry(action = "allow"),
+            RuleEntry(action = "disallow", os = OsRule(name = "osx"))
+        )
+        assertTrue(LaunchCommandBuilder.matchesRules(rules, RuleEnvironment(osName = "linux", arch = "arm64")))
+        assertFalse(LaunchCommandBuilder.matchesRules(rules, RuleEnvironment(osName = "osx", arch = "arm64")))
+    }
+
+    @Test
+    fun mavenCoordToPathHandlesClassifiersAndExtensions() {
+        assertEquals(
+            "org/ow2/asm/asm/9.7/asm-9.7.jar",
+            LaunchCommandBuilder.mavenCoordToPath("org.ow2.asm:asm:9.7")
+        )
+        assertEquals(
+            "org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux.jar",
+            LaunchCommandBuilder.mavenCoordToPath("org.lwjgl:lwjgl:3.3.3:natives-linux")
+        )
+        assertEquals(
+            "net/minecraftforge/forge/1.20.4/forge-1.20.4-universal.zip",
+            LaunchCommandBuilder.mavenCoordToPath("net.minecraftforge:forge:1.20.4:universal@zip")
+        )
+    }
+
+    @Test
+    fun versionMergePrefersChildLibraryVersion() {
+        val parent = VersionMetadata(
+            id = "1.21.4",
+            mainClass = "net.minecraft.client.main.Main",
+            libraries = listOf(
+                LibraryEntry(name = "org.ow2.asm:asm:9.6"),
+                LibraryEntry(name = "com.google.guava:guava:32.1.2-jre")
+            )
+        )
+        val child = VersionMetadata(
+            id = "fabric-loader-0.16.9-1.21.4",
+            inheritsFrom = "1.21.4",
+            mainClass = "net.fabricmc.loader.impl.launch.knot.KnotClient",
+            libraries = listOf(
+                LibraryEntry(name = "org.ow2.asm:asm:9.7", url = "https://maven.fabricmc.net/")
+            )
+        )
+        val merged = LaunchCommandBuilder.mergeVersions(parent, child)
+        assertEquals("net.fabricmc.loader.impl.launch.knot.KnotClient", merged.mainClass)
+        assertEquals(2, merged.libraries.size)
+        assertTrue(merged.libraries.any { it.name == "org.ow2.asm:asm:9.7" })
+        assertFalse(merged.libraries.any { it.name == "org.ow2.asm:asm:9.6" })
+    }
+
+    @Test
+    fun placeholderSubstitutionReplacesLegacyArgs() {
+        val version = VersionMetadata(
+            id = "1.12.2",
+            minecraftArguments = "--username \${auth_player_name} --version \${version_name} --uuid \${auth_uuid}"
+        )
+        val cmd = LaunchCommandBuilder.buildCommand(
+            javaBinary = "/data/jre-8/bin/java",
+            version = version,
+            ctx = LaunchContext(
+                authPlayerName = "Alex",
+                versionName = "1.12.2",
+                gameDirectory = "/mc",
+                assetsRoot = "/assets",
+                assetsIndexName = "1.12",
+                authUuid = "0000-1111",
+                authAccessToken = "0",
+                userType = "legacy",
+                versionType = "release",
+                nativesDirectory = "/natives",
+                classpath = "/mc/client.jar"
+            )
+        )
+        assertTrue(cmd.contains("Alex"))
+        assertTrue(cmd.contains("0000-1111"))
+        assertFalse(cmd.any { it.contains("\${") })
+    }
+
+    @Test
+    fun sha1VerifierMatchesKnownDigest() {
+        val tmp = File.createTempFile("chira_hash_test", ".txt")
+        try {
+            tmp.writeText("ChiraLaunch")
+            val digest = HashVerifier.digestHex(tmp, "SHA-1")
+            assertEquals(40, digest.length)
+            assertTrue(HashVerifier.matches(tmp, digest, "SHA-1"))
+            assertFalse(HashVerifier.matches(tmp, "0".repeat(40), "SHA-1"))
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun joystickDeadzoneAndSprintLockMath() {
+        val idle = ControlsMath.evaluateJoystick(0.05f, -0.05f, deadzone = 0.18f)
+        assertFalse(idle.w || idle.a || idle.s || idle.d || idle.sprintLocked)
+
+        val sprint = ControlsMath.evaluateJoystick(0.0f, -0.98f, deadzone = 0.18f, sprintLockEnabled = true)
+        assertTrue(sprint.w && sprint.sprintLocked)
+        assertFalse(sprint.s)
+
+        val diag = ControlsMath.evaluateJoystick(0.7f, -0.7f, deadzone = 0.18f)
+        assertTrue(diag.w && diag.d)
+    }
+
+    @Test
+    fun comboButtonReleasesInLifoOrder() {
+        val events = mutableListOf<Pair<Int, Int>>()
+        val fakeBridge = object : InputBridge {
+            override fun sendKey(glfwKey: Int, action: Int, mods: Int) { events += glfwKey to action }
+            override fun sendMouseButton(button: Int, action: Int) = Unit
+            override fun sendCursorPos(x: Double, y: Double) = Unit
+            override fun sendScroll(dx: Double, dy: Double) = Unit
+            override fun sendChar(codepoint: Int) = Unit
+        }
+        val combo = listOf(GlfwKeys.KEY_LEFT_CONTROL, GlfwKeys.KEY_LEFT_SHIFT, GlfwKeys.KEY_Q)
+        ControlsMath.dispatchCombo(combo, pressed = true, bridge = fakeBridge)
+        ControlsMath.dispatchCombo(combo, pressed = false, bridge = fakeBridge)
+        assertEquals(
+            listOf(
+                GlfwKeys.KEY_LEFT_CONTROL to 1,
+                GlfwKeys.KEY_LEFT_SHIFT to 1,
+                GlfwKeys.KEY_Q to 1,
+                GlfwKeys.KEY_Q to 0,
+                GlfwKeys.KEY_LEFT_SHIFT to 0,
+                GlfwKeys.KEY_LEFT_CONTROL to 0
+            ),
+            events
+        )
+    }
+
+    @Test
+    fun corruptControlProfileFallsBackSafely() {
+        val parsed = ControlProfileSerializer.parseOrDefault("{not valid json!!!")
+        assertEquals("default", parsed.id)
+        assertTrue(parsed.elements.isNotEmpty())
+    }
+}
