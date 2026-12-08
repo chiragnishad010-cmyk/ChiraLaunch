@@ -71,6 +71,8 @@ export function AndroidRepoView({
     [files, categoryFilter]
   );
 
+  const [copiedWorkflow, setCopiedWorkflow] = useState(false);
+
   async function copyFile() {
     try {
       await navigator.clipboard.writeText(fileContent);
@@ -78,6 +80,39 @@ export function AndroidRepoView({
       setTimeout(() => setCopied(false), 1600);
     } catch {
       // Ignore clipboard lock
+    }
+  }
+
+  async function fetchWorkflowText(): Promise<string> {
+    const resp = await fetch('/api/repo/file?path=.github%2Fworkflows%2Fbuild.yml');
+    if (!resp.ok) throw new Error('Could not load build.yml');
+    const data = await resp.json();
+    return String(data.content ?? '');
+  }
+
+  async function copyWorkflowFile() {
+    try {
+      const text = await fetchWorkflowText();
+      await navigator.clipboard.writeText(text);
+      setCopiedWorkflow(true);
+      setTimeout(() => setCopiedWorkflow(false), 1600);
+    } catch {
+      // Ignore clipboard lock
+    }
+  }
+
+  async function downloadWorkflowFile() {
+    try {
+      const text = await fetchWorkflowText();
+      const blob = new Blob([text], { type: 'text/yaml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'build.yml';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore download error
     }
   }
 
@@ -117,6 +152,51 @@ export function AndroidRepoView({
             />
             Bundle {profileCount} custom control profiles into <code className="font-mono">assets/controls/</code>
           </label>
+        </div>
+      </div>
+
+      {/* Pinned GitHub Actions Workflow quick-access bar */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111720] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="min-w-0">
+          <p className="font-medium text-slate-900 dark:text-slate-100">
+            Pinned workflow:{' '}
+            <code className="font-mono text-emerald-600 dark:text-emerald-400">
+              .github/workflows/build.yml
+            </code>{' '}
+            <span className="text-slate-500 font-normal">· Gradle 8.9 · JDK 17 Temurin</span>
+          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Android file managers hide dotfolders like <code className="font-mono">.github</code> by default. Enable &ldquo;Show hidden files&rdquo; after unzipping, or download/copy <code className="font-mono">build.yml</code> separately here.
+          </p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setTab('files');
+              setCategoryFilter('All');
+              setSelectedPath('.github/workflows/build.yml');
+            }}
+            className="px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium cursor-pointer whitespace-nowrap"
+          >
+            View
+          </button>
+          <button
+            type="button"
+            onClick={() => void copyWorkflowFile()}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium cursor-pointer whitespace-nowrap"
+          >
+            {copiedWorkflow ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+            {copiedWorkflow ? 'Copied' : 'Copy'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void downloadWorkflowFile()}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 font-medium cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            build.yml
+          </button>
         </div>
       </div>
 
