@@ -27,7 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,13 +52,12 @@ import com.chira.launch.net.VersionSummary
 import com.chira.launch.render.ControlsOverlayView
 import com.chira.launch.render.InputBridge
 import com.chira.launch.runtime.LaunchReadiness
-import com.chira.launch.update.ApkInstallOutcome
-import com.chira.launch.update.RepoUpdateStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 
 @Composable
@@ -224,7 +222,6 @@ fun InstancesScreen(app: ChiraApplication) {
 
 @Composable
 fun VersionsScreen(app: ChiraApplication, downloadThreads: Int, onLog: (String) -> Unit) {
-    val scope = rememberCoroutineScope()
     val installState by app.versionInstaller.state.collectAsState()
     var versions by remember { mutableStateOf<List<VersionSummary>>(emptyList()) }
     var filter by remember { mutableStateOf("release") }
@@ -239,6 +236,12 @@ fun VersionsScreen(app: ChiraApplication, downloadThreads: Int, onLog: (String) 
             .filter { app.versionInstaller.isVersionInstalled(app.chiraRootDir, it.id) }
             .map { it.id }
             .toSet()
+    }
+
+    LaunchedEffect(installState.active) {
+        if (!installState.active && versions.isNotEmpty()) {
+            refreshInstalledFlags(versions)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -295,10 +298,22 @@ fun VersionsScreen(app: ChiraApplication, downloadThreads: Int, onLog: (String) 
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = if (installState.active) "Installing ${installState.versionId}..." else installState.statusText,
-                        style = MaterialTheme.typography.titleMedium
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (installState.active) "Installing ${installState.versionId}..." else installState.statusText,
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (installState.active) {
+                            OutlinedButton(onClick = { app.versionInstaller.cancelInstall() }) {
+                                Text(stringResource(R.string.action_cancel))
+                            }
+                        }
+                    }
                     if (installState.active) {
                         Text(
                             text = installState.statusText,
@@ -345,10 +360,13 @@ fun VersionsScreen(app: ChiraApplication, downloadThreads: Int, onLog: (String) 
                             OutlinedButton(
                                 enabled = !installState.active,
                                 onClick = {
-                                    scope.launch {
-                                        app.versionInstaller.installVersion(item, app.chiraRootDir, downloadThreads, onLog)
-                                        refreshInstalledFlags(versions)
-                                    }
+                                    app.versionInstaller.startInstall(
+                                        appScope = app.appScope,
+                                        summary = item,
+                                        chiraRootDir = app.chiraRootDir,
+                                        concurrency = downloadThreads,
+                                        onLog = { line -> onLog(line) }
+                                    )
                                 }
                             ) {
                                 Text("Verify")
@@ -357,21 +375,23 @@ fun VersionsScreen(app: ChiraApplication, downloadThreads: Int, onLog: (String) 
                             Button(
                                 enabled = !installState.active,
                                 onClick = {
-                                    scope.launch {
-                                        val res = app.versionInstaller.installVersion(item, app.chiraRootDir, downloadThreads, onLog)
-                                        if (res.isSuccess) {
-                                            val meta = res.getOrNull()
+                                    app.versionInstaller.startInstall(
+                                        appScope = app.appScope,
+                                        summary = item,
+                                        chiraRootDir = app.chiraRootDir,
+                                        concurrency = downloadThreads,
+                                        onLog = { line -> onLog(line) },
+                                        onInstalled = { meta ->
                                             app.database.instanceDao().upsert(
                                                 InstanceEntity(
                                                     id = "mc-${item.id}",
                                                     name = "Minecraft ${item.id}",
                                                     minecraftVersion = item.id,
-                                                    javaVersionOverride = meta?.javaVersion?.majorVersion
+                                                    javaVersionOverride = meta.javaVersion?.majorVersion
                                                 )
                                             )
-                                            refreshInstalledFlags(versions)
                                         }
-                                    }
+                                    )
                                 }
                             ) {
                                 Text(
@@ -547,24 +567,49 @@ fun DownloadsScreen(app: ChiraApplication) {
     val installState by app.versionInstaller.state.collectAsState()
     Column(modifier = Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (installState.versionId.isNotBlank()) {
+            val dlMb = installState.downloadedBytes / (1024f * 1024f)
+            val totalMb = installState.totalBytes / (1024f * 1024f)
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Minecraft ${installState.versionId}", style = MaterialTheme.typography.titleMedium)
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Minecraft ${installState.versionId}", style = MaterialTheme.typography.titleMedium)
+                        if (installState.active) {
+                            OutlinedButton(onClick = { app.versionInstaller.cancelInstall() }) {
+                                Text(stringResource(R.string.action_cancel))
+                            }
+                        }
+                    }
                     Text(
                         installState.statusText,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (installState.active && installState.totalFiles > 0) {
-                        LinearProgressIndicator(
-                            progress = {
-                                (installState.completedFiles.toFloat() / installState.totalFiles.toFloat()).coerceIn(0f, 1f)
-                            },
-                            modifier = Modifier.fillMaxWidth()
+                    if (installState.totalBytes > 0L) {
+                        Text(
+                            text = String.format(Locale.US, "%.1f MB / %.1f MB · %d / %d files", dlMb, totalMb, installState.completedFiles, installState.totalFiles),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                    if (installState.active) {
+                        if (installState.totalFiles > 0) {
+                            LinearProgressIndicator(
+                                progress = {
+                                    (installState.completedFiles.toFloat() / installState.totalFiles.toFloat()).coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
                     }
                 }
             }
@@ -608,13 +653,13 @@ fun UpdatesScreen(
     onLog: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var checking by remember { mutableStateOf(false) }
-    var downloadingApk by remember { mutableStateOf(false) }
-    var downloadProgress by remember { mutableIntStateOf(0) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-    var needsPermissionPrompt by remember { mutableStateOf(false) }
-    var updateResult by remember { mutableStateOf<RepoUpdateStatus?>(null) }
+    val updateUi by app.gitHubUpdater.uiState.collectAsState()
+    val checking = updateUi.checking
+    val downloadingApk = updateUi.downloadingApk
+    val downloadProgress = updateUi.downloadProgress
+    val statusMessage = updateUi.statusMessage
+    val needsPermissionPrompt = updateUi.needsPermissionPrompt
+    val updateResult = updateUi.updateResult
 
     Column(
         modifier = Modifier
@@ -654,35 +699,14 @@ fun UpdatesScreen(
                     Button(
                         enabled = !checking && !downloadingApk,
                         onClick = {
-                            scope.launch {
-                                checking = true
-                                needsPermissionPrompt = false
-                                statusMessage = "Checking public commits & rolling release on GitHub..."
-                                try {
-                                    val result = app.gitHubUpdater.checkForUpdates(
-                                        repoSlug = repoSlug,
-                                        branch = branch,
-                                        installedSha = BuildConfig.GIT_COMMIT_SHA,
-                                        controlsDir = File(app.chiraRootDir, "controls")
-                                    )
-                                    updateResult = result
-                                    statusMessage = when {
-                                        !result.hasNewCommit ->
-                                            "Already on newest commit (${result.latestSha.take(7)})."
-                                        result.apkBuiltForLatestCommit && result.apkUrl != null ->
-                                            "New commit ${result.latestSha.take(7)} (${result.changedFiles.size} changed files). ChiraLaunch.apk is ready to install!"
-                                        result.apkUrl != null ->
-                                            "New commit ${result.latestSha.take(7)} found (${result.changedFiles.size} changed files). Latest ChiraLaunch.apk is still building in Actions or available from the previous commit."
-                                        else ->
-                                            "New commit ${result.latestSha.take(7)} found (${result.changedFiles.size} changed files). Push once to main so GitHub Actions publishes ChiraLaunch.apk to the 'latest' release."
-                                    }
-                                    onLog("[INFO] GitHub update check: latest=${result.latestSha.take(7)}, changed=${result.changedFiles.size}, syncedAssets=${result.syncedAssetCount}")
-                                } catch (ex: Exception) {
-                                    statusMessage = "Update check failed: ${ex.message}"
-                                } finally {
-                                    checking = false
-                                }
-                            }
+                            app.gitHubUpdater.startCheckForUpdates(
+                                appScope = app.appScope,
+                                repoSlug = repoSlug,
+                                branch = branch,
+                                installedSha = BuildConfig.GIT_COMMIT_SHA,
+                                controlsDir = File(app.chiraRootDir, "controls"),
+                                onLog = onLog
+                            )
                         }
                     ) {
                         Text(if (checking) "Checking..." else "Check for Updates")
@@ -691,33 +715,15 @@ fun UpdatesScreen(
                     val apkUrl = updateResult?.apkUrl
                     if (apkUrl != null) {
                         OutlinedButton(
-                            enabled = !downloadingApk,
+                            enabled = !downloadingApk && !checking,
                             onClick = {
-                                scope.launch {
-                                    downloadingApk = true
-                                    downloadProgress = 0
-                                    needsPermissionPrompt = false
-                                    statusMessage = "Downloading ChiraLaunch.apk..."
-                                    when (val outcome = app.gitHubUpdater.downloadAndInstallApk(
-                                        context = context,
-                                        apkUrl = apkUrl,
-                                        expectedSha256 = updateResult?.apkSha256,
-                                        onProgress = { downloadProgress = it }
-                                    )) {
-                                        ApkInstallOutcome.InstallerLaunched -> {
-                                            statusMessage = "Installer opened for ChiraLaunch.apk. Tap Install to update without losing your instances."
-                                            onLog("[INFO] Launched Android package installer for ChiraLaunch.apk")
-                                        }
-                                        ApkInstallOutcome.NeedsInstallPermission -> {
-                                            needsPermissionPrompt = true
-                                            statusMessage = "Allow 'Install unknown apps' for ChiraLaunch, then tap Install ChiraLaunch.apk again."
-                                        }
-                                        is ApkInstallOutcome.Failed -> {
-                                            statusMessage = outcome.reason
-                                        }
-                                    }
-                                    downloadingApk = false
-                                }
+                                app.gitHubUpdater.startApkDownload(
+                                    appScope = app.appScope,
+                                    context = context,
+                                    apkUrl = apkUrl,
+                                    expectedSha256 = updateResult.apkSha256,
+                                    onLog = onLog
+                                )
                             }
                         ) {
                             Text(if (downloadingApk) "Downloading $downloadProgress%" else "Install ChiraLaunch.apk")

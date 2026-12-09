@@ -12,6 +12,10 @@ import com.chira.launch.install.VersionInstaller
 import com.chira.launch.mods.ModrinthClient
 import com.chira.launch.runtime.RuntimeManager
 import com.chira.launch.update.GitHubUpdater
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -21,6 +25,8 @@ class ChiraApplication : Application() {
     companion object {
         const val DOWNLOAD_CHANNEL_ID = "chira_downloads"
     }
+
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     lateinit var chiraRootDir: File
         private set
@@ -58,7 +64,13 @@ class ChiraApplication : Application() {
         val runtimeDir = File(filesDir, "runtimes").apply { mkdirs() }
         runtimeManager = RuntimeManager(runtimeDir)
 
+        val okDispatcher = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 16
+        }
+
         httpClient = OkHttpClient.Builder()
+            .dispatcher(okDispatcher)
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)

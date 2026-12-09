@@ -5,10 +5,14 @@ import com.chira.launch.game.RuleEnvironment
 import com.chira.launch.net.ChiraJson
 import com.chira.launch.net.VersionMetadata
 import com.chira.launch.net.VersionSummary
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -33,10 +37,46 @@ class VersionInstaller(private val http: OkHttpClient) {
     private val _state = MutableStateFlow(VersionInstallState())
     val state: StateFlow<VersionInstallState> = _state.asStateFlow()
 
+    @Volatile
+    private var activeJob: Job? = null
+
     fun isVersionInstalled(chiraRootDir: File, versionId: String): Boolean {
         val jar = File(chiraRootDir, "versions/$versionId/$versionId.jar")
         val json = File(chiraRootDir, "versions/$versionId/$versionId.json")
         return jar.exists() && jar.length() > 0L && json.exists()
+    }
+
+    /**
+     * Runs version installation inside the application-level CoroutineScope so navigating
+     * between screens (e.g. Versions -> Downloads) never cancels the download.
+     */
+    fun startInstall(
+        appScope: CoroutineScope,
+        summary: VersionSummary,
+        chiraRootDir: File,
+        concurrency: Int = 12,
+        onLog: (String) -> Unit,
+        onInstalled: suspend (VersionMetadata) -> Unit = {}
+    ) {
+        if (activeJob?.isActive == true) return
+        activeJob = appScope.launch {
+            val result = installVersion(summary, chiraRootDir, concurrency, onLog)
+            result.getOrNull()?.let { meta ->
+                onInstalled(meta)
+            }
+        }
+    }
+
+    fun cancelInstall() {
+        val currentId = _state.value.versionId
+        activeJob?.cancel()
+        activeJob = null
+        if (currentId.isNotBlank()) {
+            _state.value = _state.value.copy(
+                active = false,
+                statusText = "Cancelled install for $currentId"
+            )
+        }
     }
 
     suspend fun installVersion(
@@ -132,7 +172,11 @@ class VersionInstaller(private val http: OkHttpClient) {
 
             onLog("[INFO] Starting verified install for ${summary.id}: ${tasks.size} files queued ($concurrency threads).")
             val downloader = ParallelDownloader(http = http, concurrency = concurrency)
+            var finalBytes = 0L
+            var finalTotalBytes = tasks.sumOf { it.expectedSize.coerceAtLeast(0L) }
             downloader.downloadAll(tasks) { progress ->
+                finalBytes = progress.downloadedBytes
+                if (progress.totalBytes > 0L) finalTotalBytes = progress.totalBytes
                 _state.value = VersionInstallState(
                     versionId = summary.id,
                     active = true,
@@ -149,10 +193,20 @@ class VersionInstaller(private val http: OkHttpClient) {
                 active = false,
                 statusText = "Installed Minecraft ${summary.id} (${tasks.size} files verified)",
                 completedFiles = tasks.size,
-                totalFiles = tasks.size
+                totalFiles = tasks.size,
+                downloadedBytes = finalBytes.coerceAtLeast(finalTotalBytes),
+                totalBytes = finalTotalBytes
             )
             onLog("[INFO] Completed install of Minecraft ${summary.id} (${tasks.size} SHA-1 verified files).")
             Result.success(meta)
+        } catch (ce: CancellationException) {
+            _state.value = VersionInstallState(
+                versionId = summary.id,
+                active = false,
+                statusText = "Cancelled install for ${summary.id}"
+            )
+            onLog("[WARN] Download cancelled for Minecraft ${summary.id}.")
+            throw ce
         } catch (ex: Exception) {
             _state.value = VersionInstallState(
                 versionId = summary.id,

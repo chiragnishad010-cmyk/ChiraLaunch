@@ -8,7 +8,14 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.chira.launch.install.HashVerifier
 import com.chira.launch.net.ChiraJson
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -113,7 +120,116 @@ sealed class ApkInstallOutcome {
     data class Failed(val reason: String) : ApkInstallOutcome()
 }
 
+data class GitHubUpdateUiState(
+    val checking: Boolean = false,
+    val downloadingApk: Boolean = false,
+    val downloadProgress: Int = 0,
+    val statusMessage: String? = null,
+    val needsPermissionPrompt: Boolean = false,
+    val updateResult: RepoUpdateStatus? = null
+)
+
 class GitHubUpdater(private val http: OkHttpClient) {
+
+    private val _uiState = MutableStateFlow(GitHubUpdateUiState())
+    val uiState: StateFlow<GitHubUpdateUiState> = _uiState.asStateFlow()
+
+    @Volatile
+    private var activeTask: Job? = null
+
+    fun startCheckForUpdates(
+        appScope: CoroutineScope,
+        repoSlug: String,
+        branch: String,
+        installedSha: String,
+        controlsDir: File,
+        onLog: (String) -> Unit
+    ) {
+        if (_uiState.value.checking || _uiState.value.downloadingApk) return
+        activeTask = appScope.launch {
+            _uiState.value = _uiState.value.copy(
+                checking = true,
+                needsPermissionPrompt = false,
+                statusMessage = "Checking public commits & rolling release on GitHub..."
+            )
+            try {
+                val result = checkForUpdates(repoSlug, branch, installedSha, controlsDir)
+                val msg = when {
+                    !result.hasNewCommit ->
+                        "Already on newest commit (${result.latestSha.take(7)})."
+                    result.apkBuiltForLatestCommit && result.apkUrl != null ->
+                        "New commit ${result.latestSha.take(7)} (${result.changedFiles.size} changed files). ChiraLaunch.apk is ready to install!"
+                    result.apkUrl != null ->
+                        "New commit ${result.latestSha.take(7)} found (${result.changedFiles.size} changed files). Latest ChiraLaunch.apk is still building in Actions or available from the previous commit."
+                    else ->
+                        "New commit ${result.latestSha.take(7)} found (${result.changedFiles.size} changed files). Push once to main so GitHub Actions publishes ChiraLaunch.apk to the 'latest' release."
+                }
+                _uiState.value = _uiState.value.copy(
+                    checking = false,
+                    updateResult = result,
+                    statusMessage = msg
+                )
+                onLog("[INFO] GitHub update check: latest=${result.latestSha.take(7)}, changed=${result.changedFiles.size}, syncedAssets=${result.syncedAssetCount}")
+            } catch (ce: CancellationException) {
+                _uiState.value = _uiState.value.copy(checking = false)
+                throw ce
+            } catch (ex: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    checking = false,
+                    statusMessage = "Update check failed: ${ex.message}"
+                )
+            }
+        }
+    }
+
+    fun startApkDownload(
+        appScope: CoroutineScope,
+        context: Context,
+        apkUrl: String,
+        expectedSha256: String?,
+        onLog: (String) -> Unit
+    ) {
+        if (_uiState.value.downloadingApk || _uiState.value.checking) return
+        val appContext = context.applicationContext
+        activeTask = appScope.launch {
+            _uiState.value = _uiState.value.copy(
+                downloadingApk = true,
+                downloadProgress = 0,
+                needsPermissionPrompt = false,
+                statusMessage = "Downloading ChiraLaunch.apk..."
+            )
+            when (val outcome = downloadAndInstallApk(
+                context = appContext,
+                apkUrl = apkUrl,
+                expectedSha256 = expectedSha256,
+                onProgress = { pct ->
+                    _uiState.value = _uiState.value.copy(downloadProgress = pct)
+                }
+            )) {
+                ApkInstallOutcome.InstallerLaunched -> {
+                    _uiState.value = _uiState.value.copy(
+                        downloadingApk = false,
+                        downloadProgress = 100,
+                        statusMessage = "Installer opened for ChiraLaunch.apk. Tap Install to update without losing your instances."
+                    )
+                    onLog("[INFO] Launched Android package installer for ChiraLaunch.apk")
+                }
+                ApkInstallOutcome.NeedsInstallPermission -> {
+                    _uiState.value = _uiState.value.copy(
+                        downloadingApk = false,
+                        needsPermissionPrompt = true,
+                        statusMessage = "Allow 'Install unknown apps' for ChiraLaunch, then tap Install ChiraLaunch.apk again."
+                    )
+                }
+                is ApkInstallOutcome.Failed -> {
+                    _uiState.value = _uiState.value.copy(
+                        downloadingApk = false,
+                        statusMessage = outcome.reason
+                    )
+                }
+            }
+        }
+    }
 
     companion object {
         private val REPO_REGEX = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -294,6 +410,8 @@ class GitHubUpdater(private val http: OkHttpClient) {
                 context.startActivity(installIntent)
             }
             ApkInstallOutcome.InstallerLaunched
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (ex: Exception) {
             ApkInstallOutcome.Failed(ex.message ?: "Could not install ChiraLaunch.apk.")
         }

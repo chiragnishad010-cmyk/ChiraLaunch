@@ -1,5 +1,6 @@
 package com.chira.launch.install
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -113,12 +114,22 @@ class ParallelDownloader(
             var lastError: Exception? = null
             for (attempt in 1..maxRetries) {
                 try {
-                    val existingLength = if (partFile.exists()) partFile.length() else 0L
+                    val rawExisting = if (partFile.exists()) partFile.length() else 0L
+                    val existingLength = if (task.expectedSize > 0L && rawExisting >= task.expectedSize) {
+                        partFile.delete()
+                        0L
+                    } else {
+                        rawExisting
+                    }
                     val reqBuilder = Request.Builder().url(task.url)
                     if (existingLength > 0L) {
                         reqBuilder.header("Range", "bytes=$existingLength-")
                     }
                     http.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (resp.code == 416) {
+                            partFile.delete()
+                            throw IllegalStateException("Range reset (HTTP 416) for ${task.destination.name}")
+                        }
                         if (resp.code == 429) {
                             val retrySec = resp.header("Retry-After")?.toLongOrNull() ?: (attempt * 2L)
                             delay(retrySec.coerceIn(1L, 30L) * 1000L)
@@ -153,6 +164,7 @@ class ParallelDownloader(
                     }
                     return@withContext
                 } catch (ex: Exception) {
+                    if (ex is CancellationException) throw ex
                     lastError = ex
                     if (attempt < maxRetries) {
                         delay(attempt * 1000L)
