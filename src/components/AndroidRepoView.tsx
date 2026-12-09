@@ -391,7 +391,7 @@ export function AndroidRepoView({
                 Open the <strong>Actions</strong> tab, select <strong>Build ChiraLaunch APK</strong>, and tap <strong>Run workflow</strong>.
               </li>
               <li>
-                When the green check completes, open the run and download <strong>ChiraLaunch-debug-apk</strong> (<code className="font-mono">app-debug.apk</code>).
+                When the green check completes, open the run and download <strong>ChiraLaunch-apk</strong> (<code className="font-mono">ChiraLaunch.apk</code>).
               </li>
               <li>
                 If a step fails in red, expand it and copy the first line starting with <code className="font-mono">e: file://</code> to diagnose quickly.

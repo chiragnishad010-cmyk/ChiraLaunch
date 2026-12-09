@@ -368,7 +368,7 @@ export function HomeView({
             <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
               Browsers cannot run bionic OpenJDK or desktop LWJGL directly. ChiraLaunch generates a
               complete Kotlin, Jetpack Compose (Material 3), Gradle 8.9, and GitHub Actions
-              repository ready to upload from a phone and compile <code className="font-mono text-xs">app-debug.apk</code>{' '}
+              repository ready to upload from a phone and compile <code className="font-mono text-xs">ChiraLaunch.apk</code>{' '}
               on <code className="font-mono text-xs">ubuntu-latest</code> — including any custom control layouts you
               design here.
             </p>
@@ -383,7 +383,7 @@ export function HomeView({
               </div>
               <div className="flex justify-between gap-4">
                 <dt className="text-slate-500 dark:text-slate-400">CI artifact</dt>
-                <dd className="font-mono text-slate-800 dark:text-slate-200">ChiraLaunch-debug-apk</dd>
+                <dd className="font-mono text-slate-800 dark:text-slate-200">ChiraLaunch-apk (ChiraLaunch.apk)</dd>
               </div>
             </dl>
           </div>

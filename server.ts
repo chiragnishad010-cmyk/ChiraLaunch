@@ -200,6 +200,134 @@ async function createServer() {
     }
   });
 
+  // Public GitHub repository update check (commits, changed files, rolling 'latest' ChiraLaunch.apk release)
+  app.get('/api/github/check-update', async (req, res) => {
+    const repo = typeof req.query.repo === 'string' ? req.query.repo.trim() : '';
+    const branch = typeof req.query.branch === 'string' && req.query.branch.trim() ? req.query.branch.trim() : 'main';
+    const since = typeof req.query.since === 'string' ? req.query.since.trim() : '';
+
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+      res.status(400).json({ error: 'Invalid GitHub repository (use owner/repo).' });
+      return;
+    }
+    if (!/^[A-Za-z0-9._/-]{1,64}$/.test(branch)) {
+      res.status(400).json({ error: 'Invalid branch name.' });
+      return;
+    }
+    if (since && !/^[a-fA-F0-9]{7,40}$/.test(since)) {
+      res.status(400).json({ error: 'Invalid commit SHA format.' });
+      return;
+    }
+
+    try {
+      const commitData = (await fetchJsonWithTimeout(
+        `https://api.github.com/repos/${repo}/commits/${encodeURIComponent(branch)}`
+      )) as {
+        sha?: string;
+        commit?: { message?: string; author?: { name?: string; date?: string } };
+        files?: Array<{ filename: string; status: string; additions: number; deletions: number }>;
+      };
+
+      const latestSha = String(commitData.sha || '');
+      let aheadBy = since && latestSha.startsWith(since) ? 0 : 1;
+      let changedFiles = Array.isArray(commitData.files) ? commitData.files : [];
+
+      if (since && latestSha && !latestSha.startsWith(since)) {
+        try {
+          const cmp = (await fetchJsonWithTimeout(
+            `https://api.github.com/repos/${repo}/compare/${encodeURIComponent(since)}...${encodeURIComponent(latestSha)}`
+          )) as {
+            ahead_by?: number;
+            files?: Array<{ filename: string; status: string; additions: number; deletions: number }>;
+          };
+          if (typeof cmp.ahead_by === 'number') aheadBy = cmp.ahead_by;
+          if (Array.isArray(cmp.files) && cmp.files.length > 0) changedFiles = cmp.files;
+        } catch {
+          // Fall back to latest commit file list if compare fails
+        }
+      }
+
+      let releaseApkUrl: string | null = null;
+      let releaseApkSize = 0;
+      let releaseManifest: Record<string, unknown> | null = null;
+      try {
+        const rel = (await fetchJsonWithTimeout(
+          `https://api.github.com/repos/${repo}/releases/tags/latest`
+        )) as {
+          assets?: Array<{ name: string; size: number; browser_download_url: string }>;
+        };
+        const assets = Array.isArray(rel.assets) ? rel.assets : [];
+        const apk =
+          assets.find((a) => a.name.toLowerCase() === 'chiralaunch.apk') ??
+          assets.find((a) => a.name.toLowerCase().endsWith('.apk'));
+        if (apk) {
+          releaseApkUrl = apk.browser_download_url;
+          releaseApkSize = apk.size;
+        }
+        const manifestAsset = assets.find((a) => a.name === 'update-manifest.json');
+        if (manifestAsset && manifestAsset.browser_download_url.startsWith('https://github.com/')) {
+          releaseManifest = (await fetchJsonWithTimeout(manifestAsset.browser_download_url)) as Record<string, unknown>;
+        }
+      } catch {
+        // Rolling 'latest' release may not exist before first main push CI run
+      }
+
+      res.json({
+        repo,
+        branch,
+        latestSha,
+        shortSha: latestSha.slice(0, 7),
+        commitMessage: String(commitData.commit?.message || '').split('\n')[0],
+        commitAuthor: String(commitData.commit?.author?.name || ''),
+        commitDate: String(commitData.commit?.author?.date || ''),
+        aheadBy,
+        changedFiles: changedFiles.map((f) => ({
+          filename: f.filename,
+          status: f.status,
+          additions: f.additions,
+          deletions: f.deletions,
+        })),
+        releaseApkUrl,
+        releaseApkSize,
+        releaseManifest,
+        apkMatchesLatestCommit:
+          typeof releaseManifest?.commitSha === 'string' &&
+          releaseManifest.commitSha.toLowerCase() === latestSha.toLowerCase(),
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to reach GitHub API';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  // Safe raw control profile JSON fetcher for hot-syncing changed control JSONs from public repo
+  app.get('/api/github/raw-control', async (req, res) => {
+    const repo = typeof req.query.repo === 'string' ? req.query.repo.trim() : '';
+    const ref = typeof req.query.ref === 'string' ? req.query.ref.trim() : 'main';
+    const filePath = typeof req.query.path === 'string' ? req.query.path.trim().replace(/^\/+/, '') : '';
+
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !/^[A-Za-z0-9._/-]{1,64}$/.test(ref)) {
+      res.status(400).json({ error: 'Invalid repository or ref.' });
+      return;
+    }
+    if (
+      filePath.includes('..') ||
+      !/^(?:android-repo\/)?(?:app\/src\/main\/assets\/)?controls\/[A-Za-z0-9._-]+\.json$/.test(filePath)
+    ) {
+      res.status(400).json({ error: 'Only controls/*.json files may be synced directly.' });
+      return;
+    }
+    try {
+      const data = await fetchJsonWithTimeout(
+        `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(ref)}/${filePath}`
+      );
+      res.json({ path: filePath, profile: data });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to fetch control JSON';
+      res.status(502).json({ error: message });
+    }
+  });
+
   // Android Kotlin repository listing
   app.get('/api/repo/files', (_req, res) => {
     const files: RepoFileEntry[] = [];

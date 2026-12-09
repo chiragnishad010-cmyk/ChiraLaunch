@@ -1,11 +1,37 @@
-import { Check, Download, Moon, Sun, Trash2 } from 'lucide-react';
-import type { LauncherSettings, RendererId } from '../types';
+import { useState } from 'react';
+import { Check, Download, GitCommitHorizontal, Moon, RefreshCw, Sun, Trash2 } from 'lucide-react';
+import type { ControlProfile, LauncherSettings, RendererId } from '../types';
 import { RUNTIME_CATALOG } from '../lib/defaultData';
+import { formatBytes } from '../lib/minecraft';
+
+interface GitHubChangedFile {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+}
+
+interface GitHubUpdateCheck {
+  repo: string;
+  branch: string;
+  latestSha: string;
+  shortSha: string;
+  commitMessage: string;
+  commitAuthor: string;
+  commitDate: string;
+  aheadBy: number;
+  changedFiles: GitHubChangedFile[];
+  releaseApkUrl: string | null;
+  releaseApkSize: number;
+  apkMatchesLatestCommit: boolean;
+}
 
 interface SettingsViewProps {
   settings: LauncherSettings;
   onUpdate: (patch: Partial<LauncherSettings>) => void;
   onQueueRuntime: (id: 'jre-8' | 'jre-17' | 'jre-21', label: string) => void;
+  onSyncControlProfile: (profile: ControlProfile) => void;
+  onLogInfo: (source: string, message: string) => void;
   onClearCache: () => void;
 }
 
@@ -13,8 +39,83 @@ export function SettingsView({
   settings,
   onUpdate,
   onQueueRuntime,
+  onSyncControlProfile,
+  onLogInfo,
   onClearCache,
 }: SettingsViewProps) {
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [syncingControls, setSyncingControls] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<GitHubUpdateCheck | null>(null);
+  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
+
+  async function handleCheckGitHubUpdates() {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    setSyncFeedback(null);
+    try {
+      const params = new URLSearchParams({
+        repo: settings.githubRepo || 'chiragnishad010-cmyk/ChiraLaunch',
+        branch: settings.githubBranch || 'main',
+      });
+      if (settings.installedCommitSha) {
+        params.set('since', settings.installedCommitSha);
+      }
+      const resp = await fetch(`/api/github/check-update?${params.toString()}`);
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || `HTTP ${resp.status}`);
+      setUpdateInfo(json as GitHubUpdateCheck);
+      onLogInfo(
+        'GitHubUpdater',
+        `Checked ${json.repo}@${json.branch}: commit ${json.shortSha} (${json.changedFiles?.length ?? 0} changed files).`
+      );
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : 'Unable to check GitHub repository');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  async function handleApplyChangedFiles() {
+    if (!updateInfo) return;
+    setSyncingControls(true);
+    setSyncFeedback(null);
+    let syncedCount = 0;
+    try {
+      const controlFiles = updateInfo.changedFiles.filter(
+        (f) =>
+          f.status !== 'removed' &&
+          /^(?:android-repo\/)?(?:app\/src\/main\/assets\/)?controls\/[A-Za-z0-9._-]+\.json$/.test(f.filename)
+      );
+      for (const file of controlFiles) {
+        const params = new URLSearchParams({
+          repo: updateInfo.repo,
+          ref: updateInfo.latestSha || updateInfo.branch,
+          path: file.filename,
+        });
+        const resp = await fetch(`/api/github/raw-control?${params.toString()}`);
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data?.profile && typeof data.profile.id === 'string') {
+            onSyncControlProfile(data.profile as ControlProfile);
+            syncedCount++;
+          }
+        }
+      }
+      onUpdate({ installedCommitSha: updateInfo.latestSha });
+      setSyncFeedback(
+        syncedCount > 0
+          ? `Synced ${syncedCount} changed control profile JSON(s) and marked commit ${updateInfo.shortSha} as current.`
+          : `Marked commit ${updateInfo.shortSha} as synced. For Kotlin/APK code changes, download ChiraLaunch.apk below (or tap Check inside the Android app's Updates tab).`
+      );
+      onLogInfo('GitHubUpdater', `Applied GitHub sync for commit ${updateInfo.shortSha} (${syncedCount} control JSONs).`);
+    } catch (err) {
+      setSyncFeedback(err instanceof Error ? err.message : 'Sync failed');
+    } finally {
+      setSyncingControls(false);
+    }
+  }
+
   return (
     <div className="space-y-6 max-w-4xl">
       <div>
@@ -22,9 +123,126 @@ export function SettingsView({
           Settings
         </h1>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          Appearance, JVM defaults, OpenJDK Android runtimes, renderer, and API overrides
+          Appearance, JVM defaults, OpenJDK Android runtimes, GitHub OTA updates, and API overrides
         </p>
       </div>
+
+      {/* GitHub Public Repo Auto-Update */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111720] p-5 space-y-4 text-xs">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-display font-semibold text-slate-900 dark:text-slate-100">
+              GitHub Public Repo Auto-Update
+            </h2>
+            <p className="text-slate-500 mt-0.5">
+              Watches your public GitHub commits, lists every changed file since your current version, hot-syncs control JSONs, and installs the newest compiled{' '}
+              <code className="font-mono">ChiraLaunch.apk</code> inside the Android app.
+            </p>
+          </div>
+          {settings.installedCommitSha && (
+            <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
+              Synced: {settings.installedCommitSha.slice(0, 7)}
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <label className="sm:col-span-2 block space-y-1">
+            <span className="text-slate-600 dark:text-slate-300 font-medium">Public GitHub Repo (owner/repo)</span>
+            <input
+              type="text"
+              value={settings.githubRepo ?? 'chiragnishad010-cmyk/ChiraLaunch'}
+              onChange={(e) => onUpdate({ githubRepo: e.target.value })}
+              placeholder="chiragnishad010-cmyk/ChiraLaunch"
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent font-mono"
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-slate-600 dark:text-slate-300 font-medium">Branch</span>
+            <input
+              type="text"
+              value={settings.githubBranch ?? 'main'}
+              onChange={(e) => onUpdate({ githubBranch: e.target.value })}
+              placeholder="main"
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent font-mono"
+            />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            disabled={checkingUpdate}
+            onClick={() => void handleCheckGitHubUpdates()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-semibold cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+            {checkingUpdate ? 'Checking GitHub…' : 'Check GitHub Updates'}
+          </button>
+
+          {updateInfo && (
+            <button
+              type="button"
+              disabled={syncingControls}
+              onClick={() => void handleApplyChangedFiles()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium cursor-pointer"
+            >
+              <GitCommitHorizontal className="w-3.5 h-3.5" />
+              {syncingControls ? 'Syncing…' : `Sync ${updateInfo.changedFiles.length} Changed File(s)`}
+            </button>
+          )}
+
+          {updateInfo?.releaseApkUrl && (
+            <a
+              href={updateInfo.releaseApkUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 font-semibold"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Download ChiraLaunch.apk ({formatBytes(updateInfo.releaseApkSize)})
+            </a>
+          )}
+        </div>
+
+        {updateError && <p className="text-red-500">{updateError}</p>}
+        {syncFeedback && <p className="text-emerald-600 dark:text-emerald-400">{syncFeedback}</p>}
+
+        {updateInfo && (
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F14] p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold text-slate-900 dark:text-slate-100">
+                <span className="font-mono text-emerald-600 dark:text-emerald-400">{updateInfo.shortSha}</span> ·{' '}
+                {updateInfo.commitMessage || 'Latest commit'}
+              </p>
+              <span className="text-slate-500">
+                {updateInfo.aheadBy === 0
+                  ? 'Up to date'
+                  : `${updateInfo.aheadBy} commit(s) · ${updateInfo.changedFiles.length} changed files`}
+              </span>
+            </div>
+            <p className="text-slate-500">
+              {updateInfo.releaseApkUrl
+                ? updateInfo.apkMatchesLatestCommit
+                  ? 'Compiled ChiraLaunch.apk matches this commit and is ready on rolling release latest.'
+                  : 'Rolling latest ChiraLaunch.apk is available (latest commit APK may still be building in Actions).'
+                : 'No rolling latest release APK published yet — push a commit to main to trigger Build ChiraLaunch APK.'}
+            </p>
+            {updateInfo.changedFiles.length > 0 && (
+              <ul className="max-h-44 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800 pt-1">
+                {updateInfo.changedFiles.map((f) => (
+                  <li key={f.filename} className="py-1.5 flex items-center justify-between gap-3">
+                    <span className="font-mono truncate text-slate-700 dark:text-slate-300">{f.filename}</span>
+                    <span className="font-mono text-[11px] text-slate-500 shrink-0">
+                      {f.status} (+{f.additions}/-{f.deletions})
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </section>
 
       {/* Appearance & Defaults */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111720] divide-y divide-slate-200 dark:divide-slate-800 text-xs">

@@ -10,6 +10,7 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,6 +37,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.chira.launch.BuildConfig
 import com.chira.launch.ChiraApplication
 import com.chira.launch.ui.screens.AccountsScreen
 import com.chira.launch.ui.screens.ConsoleScreen
@@ -45,6 +47,7 @@ import com.chira.launch.ui.screens.HomeScreen
 import com.chira.launch.ui.screens.InstancesScreen
 import com.chira.launch.ui.screens.ModsScreen
 import com.chira.launch.ui.screens.SettingsScreen
+import com.chira.launch.ui.screens.UpdatesScreen
 import com.chira.launch.ui.screens.VersionsScreen
 import kotlinx.coroutines.launch
 
@@ -57,6 +60,7 @@ enum class ChiraRoute(val route: String, val label: String, val icon: ImageVecto
     ACCOUNTS("accounts", "Accounts", Icons.Outlined.Person),
     DOWNLOADS("downloads", "Downloads", Icons.Outlined.CloudDownload),
     CONSOLE("console", "Console", Icons.Outlined.Terminal),
+    UPDATES("updates", "Updates", Icons.Outlined.SystemUpdate),
     SETTINGS("settings", "Settings", Icons.Outlined.Settings)
 }
 
@@ -83,6 +87,8 @@ fun ChiraNavHost(
     var selectedRenderer by remember { mutableStateOf("mobileglues") }
     var defaultRamMb by remember { mutableStateOf(2048) }
     var downloadThreads by remember { mutableStateOf(12) }
+    var githubRepo by remember { mutableStateOf(BuildConfig.GITHUB_REPO) }
+    var githubBranch by remember { mutableStateOf(BuildConfig.GITHUB_BRANCH) }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -134,7 +140,8 @@ fun ChiraNavHost(
                         renderer = selectedRenderer,
                         ramMb = defaultRamMb,
                         onLog = { logs.add(it) },
-                        onOpenConsole = { navController.navigate(ChiraRoute.CONSOLE.route) }
+                        onOpenConsole = { navController.navigate(ChiraRoute.CONSOLE.route) },
+                        onOpenUpdates = { navController.navigate(ChiraRoute.UPDATES.route) }
                     )
                 }
                 composable(ChiraRoute.INSTANCES.route) { InstancesScreen(app = app) }
@@ -144,6 +151,16 @@ fun ChiraNavHost(
                 composable(ChiraRoute.ACCOUNTS.route) { AccountsScreen(app = app, onLog = { logs.add(it) }) }
                 composable(ChiraRoute.DOWNLOADS.route) { DownloadsScreen() }
                 composable(ChiraRoute.CONSOLE.route) { ConsoleScreen(logs = logs, onClear = { logs.clear() }) }
+                composable(ChiraRoute.UPDATES.route) {
+                    UpdatesScreen(
+                        app = app,
+                        repoSlug = githubRepo,
+                        branch = githubBranch,
+                        onRepoChange = { githubRepo = it },
+                        onBranchChange = { githubBranch = it },
+                        onLog = { logs.add(it) }
+                    )
+                }
                 composable(ChiraRoute.SETTINGS.route) {
                     SettingsScreen(
                         darkTheme = darkTheme,
@@ -153,7 +170,8 @@ fun ChiraNavHost(
                         downloadThreads = downloadThreads,
                         onThreadsChange = { downloadThreads = it },
                         renderer = selectedRenderer,
-                        onRendererChange = { selectedRenderer = it }
+                        onRendererChange = { selectedRenderer = it },
+                        onOpenUpdates = { navController.navigate(ChiraRoute.UPDATES.route) }
                     )
                 }
             }

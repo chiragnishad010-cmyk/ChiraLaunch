@@ -150,6 +150,9 @@ export const DEFAULT_SETTINGS: LauncherSettings = {
   autoHideOnHardwareInput: true,
   pointerMode: 'mouse',
   maskTokensInConsole: true,
+  githubRepo: 'chiragnishad010-cmyk/ChiraLaunch',
+  githubBranch: 'main',
+  installedCommitSha: '',
   installedRuntimes: {
     'jre-8': false,
     'jre-17': false,

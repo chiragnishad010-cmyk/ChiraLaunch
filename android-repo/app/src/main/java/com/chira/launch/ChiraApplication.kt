@@ -10,6 +10,7 @@ import com.chira.launch.auth.SecureTokenStore
 import com.chira.launch.data.ChiraDatabase
 import com.chira.launch.mods.ModrinthClient
 import com.chira.launch.runtime.RuntimeManager
+import com.chira.launch.update.GitHubUpdater
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -33,6 +34,8 @@ class ChiraApplication : Application() {
     lateinit var modrinthClient: ModrinthClient
         private set
     lateinit var runtimeManager: RuntimeManager
+        private set
+    lateinit var gitHubUpdater: GitHubUpdater
         private set
 
     override fun onCreate() {
@@ -67,6 +70,7 @@ class ChiraApplication : Application() {
         tokenStore = SecureTokenStore(applicationContext)
         microsoftAuth = MicrosoftAuthClient(httpClient)
         modrinthClient = ModrinthClient(httpClient)
+        gitHubUpdater = GitHubUpdater(httpClient)
 
         createNotificationChannels()
     }

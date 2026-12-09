@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -24,12 +25,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -48,10 +51,13 @@ import com.chira.launch.net.VersionSummary
 import com.chira.launch.render.ControlsOverlayView
 import com.chira.launch.render.InputBridge
 import com.chira.launch.runtime.LaunchReadiness
+import com.chira.launch.update.ApkInstallOutcome
+import com.chira.launch.update.RepoUpdateStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
+import java.io.File
 import java.util.UUID
 
 @Composable
@@ -60,7 +66,8 @@ fun HomeScreen(
     renderer: String,
     ramMb: Int,
     onLog: (String) -> Unit,
-    onOpenConsole: () -> Unit
+    onOpenConsole: () -> Unit,
+    onOpenUpdates: () -> Unit
 ) {
     val instances by app.database.instanceDao().observeAll().collectAsState(initial = emptyList())
     val accounts by app.database.accountDao().observeAll().collectAsState(initial = emptyList())
@@ -115,6 +122,9 @@ fun HomeScreen(
                     }
                     OutlinedButton(onClick = onOpenConsole) {
                         Text(stringResource(R.string.nav_console))
+                    }
+                    OutlinedButton(onClick = onOpenUpdates) {
+                        Text(stringResource(R.string.nav_updates))
                     }
                 }
             }
@@ -474,6 +484,197 @@ fun ConsoleScreen(logs: List<String>, onClear: () -> Unit) {
 }
 
 @Composable
+fun UpdatesScreen(
+    app: ChiraApplication,
+    repoSlug: String,
+    branch: String,
+    onRepoChange: (String) -> Unit,
+    onBranchChange: (String) -> Unit,
+    onLog: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var downloadingApk by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableIntStateOf(0) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var needsPermissionPrompt by remember { mutableStateOf(false) }
+    var updateResult by remember { mutableStateOf<RepoUpdateStatus?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("GitHub Public Repo Auto-Update", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Installed build: ${BuildConfig.VERSION_NAME} · Commit ${BuildConfig.GIT_COMMIT_SHA.take(7)}",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = repoSlug,
+                        onValueChange = onRepoChange,
+                        label = { Text("GitHub Repo (owner/repo)") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = branch,
+                        onValueChange = onBranchChange,
+                        label = { Text("Branch") },
+                        modifier = Modifier.weight(0.45f),
+                        singleLine = true
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        enabled = !checking && !downloadingApk,
+                        onClick = {
+                            scope.launch {
+                                checking = true
+                                needsPermissionPrompt = false
+                                statusMessage = "Checking public commits & rolling release on GitHub..."
+                                try {
+                                    val result = app.gitHubUpdater.checkForUpdates(
+                                        repoSlug = repoSlug,
+                                        branch = branch,
+                                        installedSha = BuildConfig.GIT_COMMIT_SHA,
+                                        controlsDir = File(app.chiraRootDir, "controls")
+                                    )
+                                    updateResult = result
+                                    statusMessage = when {
+                                        !result.hasNewCommit ->
+                                            "Already on newest commit (${result.latestSha.take(7)})."
+                                        result.apkBuiltForLatestCommit && result.apkUrl != null ->
+                                            "New commit ${result.latestSha.take(7)} (${result.changedFiles.size} changed files). ChiraLaunch.apk is ready to install!"
+                                        result.apkUrl != null ->
+                                            "New commit ${result.latestSha.take(7)} found (${result.changedFiles.size} changed files). Latest ChiraLaunch.apk is still building in Actions or available from the previous commit."
+                                        else ->
+                                            "New commit ${result.latestSha.take(7)} found (${result.changedFiles.size} changed files). Push once to main so GitHub Actions publishes ChiraLaunch.apk to the 'latest' release."
+                                    }
+                                    onLog("[INFO] GitHub update check: latest=${result.latestSha.take(7)}, changed=${result.changedFiles.size}, syncedAssets=${result.syncedAssetCount}")
+                                } catch (ex: Exception) {
+                                    statusMessage = "Update check failed: ${ex.message}"
+                                } finally {
+                                    checking = false
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (checking) "Checking..." else "Check for Updates")
+                    }
+
+                    val apkUrl = updateResult?.apkUrl
+                    if (apkUrl != null) {
+                        OutlinedButton(
+                            enabled = !downloadingApk,
+                            onClick = {
+                                scope.launch {
+                                    downloadingApk = true
+                                    downloadProgress = 0
+                                    needsPermissionPrompt = false
+                                    statusMessage = "Downloading ChiraLaunch.apk..."
+                                    when (val outcome = app.gitHubUpdater.downloadAndInstallApk(
+                                        context = context,
+                                        apkUrl = apkUrl,
+                                        expectedSha256 = updateResult?.apkSha256,
+                                        onProgress = { downloadProgress = it }
+                                    )) {
+                                        ApkInstallOutcome.InstallerLaunched -> {
+                                            statusMessage = "Installer opened for ChiraLaunch.apk. Tap Install to update without losing your instances."
+                                            onLog("[INFO] Launched Android package installer for ChiraLaunch.apk")
+                                        }
+                                        ApkInstallOutcome.NeedsInstallPermission -> {
+                                            needsPermissionPrompt = true
+                                            statusMessage = "Allow 'Install unknown apps' for ChiraLaunch, then tap Install ChiraLaunch.apk again."
+                                        }
+                                        is ApkInstallOutcome.Failed -> {
+                                            statusMessage = outcome.reason
+                                        }
+                                    }
+                                    downloadingApk = false
+                                }
+                            }
+                        ) {
+                            Text(if (downloadingApk) "Downloading $downloadProgress%" else "Install ChiraLaunch.apk")
+                        }
+                    }
+                }
+
+                if (downloadingApk) {
+                    LinearProgressIndicator(
+                        progress = { (downloadProgress / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (needsPermissionPrompt) {
+                    OutlinedButton(onClick = { app.gitHubUpdater.openInstallPermissionSettings(context) }) {
+                        Text("Allow App Installs in Android Settings")
+                    }
+                }
+
+                statusMessage?.let {
+                    Text(it, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+
+        updateResult?.let { res ->
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "${res.latestSha.take(7)} · ${res.commitMessage}",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "${res.commitsAhead} commit(s) · ${res.changedFiles.size} changed file(s) · ${res.syncedAssetCount} control JSON(s) hot-synced",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(res.changedFiles, key = { it.filename }) { file ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(file.filename, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    text = "${file.status.uppercase()} (+${file.additions} / -${file.deletions})${if (file.syncedLocally) " · Hot-synced" else ""}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun SettingsScreen(
     darkTheme: Boolean,
     onToggleTheme: (Boolean) -> Unit,
@@ -482,7 +683,8 @@ fun SettingsScreen(
     downloadThreads: Int,
     onThreadsChange: (Int) -> Unit,
     renderer: String,
-    onRendererChange: (String) -> Unit
+    onRendererChange: (String) -> Unit,
+    onOpenUpdates: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -511,6 +713,29 @@ fun SettingsScreen(
                 listOf("mobileglues", "gl4es").forEach { id ->
                     if (renderer == id) Button(onClick = { onRendererChange(id) }) { Text(id) }
                     else OutlinedButton(onClick = { onRendererChange(id) }) { Text(id) }
+                }
+            }
+        }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("GitHub Auto-Update", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Commit ${BuildConfig.GIT_COMMIT_SHA.take(7)} · ${BuildConfig.GITHUB_REPO}",
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Button(onClick = onOpenUpdates) {
+                    Text("Check")
                 }
             }
         }

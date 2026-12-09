@@ -14,8 +14,10 @@ import com.chira.launch.render.ControlProfileSerializer
 import com.chira.launch.render.ControlsMath
 import com.chira.launch.render.GlfwKeys
 import com.chira.launch.render.InputBridge
+import com.chira.launch.update.GitHubUpdater
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -176,5 +178,22 @@ class CoreLauncherTests {
         val parsed = ControlProfileSerializer.parseOrDefault("{not valid json!!!")
         assertEquals("default", parsed.id)
         assertTrue(parsed.elements.isNotEmpty())
+    }
+
+    @Test
+    fun gitHubUpdaterValidatesRepoSlugBranchAndManifest() {
+        assertTrue(GitHubUpdater.isValidRepoSlug("chiragnishad010-cmyk/ChiraLaunch"))
+        assertFalse(GitHubUpdater.isValidRepoSlug("https://evil.example/repo"))
+        assertTrue(GitHubUpdater.isValidBranch("main"))
+        assertFalse(GitHubUpdater.isValidBranch("main; rm -rf"))
+        assertTrue(GitHubUpdater.isValidSha("358e4e2"))
+        assertFalse(GitHubUpdater.isValidSha("local"))
+
+        val manifest = GitHubUpdater.parseManifest(
+            """{"repo":"chiragnishad010-cmyk/ChiraLaunch","commitSha":"abcdef1234567","apkFileName":"ChiraLaunch.apk","changedFiles":["app/src/main/java/MainActivity.kt"]}"""
+        )
+        assertNotNull(manifest)
+        assertEquals("ChiraLaunch.apk", manifest?.apkFileName)
+        assertEquals(1, manifest?.changedFiles?.size)
     }
 }

@@ -33,8 +33,21 @@ android {
             ?: (project.findProperty("CURSEFORGE_API_KEY") as String?)
             ?: ""
 
+        val githubRepo = System.getenv("GITHUB_REPOSITORY")
+            ?: (project.findProperty("GITHUB_REPOSITORY") as String?)
+            ?: "chiragnishad010-cmyk/ChiraLaunch"
+        val githubBranch = System.getenv("GITHUB_BRANCH")
+            ?: (project.findProperty("GITHUB_BRANCH") as String?)
+            ?: "main"
+        val gitCommitSha = System.getenv("GITHUB_SHA")
+            ?: (project.findProperty("GITHUB_SHA") as String?)
+            ?: "local"
+
         buildConfigField("String", "AZURE_CLIENT_ID", escapeBuildConfig(azureClientId))
         buildConfigField("String", "CURSEFORGE_API_KEY", escapeBuildConfig(curseForgeApiKey))
+        buildConfigField("String", "GITHUB_REPO", escapeBuildConfig(githubRepo))
+        buildConfigField("String", "GITHUB_BRANCH", escapeBuildConfig(githubBranch))
+        buildConfigField("String", "GIT_COMMIT_SHA", escapeBuildConfig(gitCommitSha))
 
         val includeX86 = (System.getenv("INCLUDE_X86_64") ?: "false").equals("true", ignoreCase = true)
         ndk {

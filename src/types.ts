@@ -110,6 +110,9 @@ export interface LauncherSettings {
   autoHideOnHardwareInput: boolean;
   pointerMode: 'mouse' | 'direct';
   maskTokensInConsole: boolean;
+  githubRepo: string;
+  githubBranch: string;
+  installedCommitSha: string;
   installedRuntimes: Record<'jre-8' | 'jre-17' | 'jre-21', boolean>;
 }
 

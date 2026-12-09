@@ -753,6 +753,15 @@ export default function App() {
               settings={settings}
               onUpdate={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
               onQueueRuntime={handleQueueRuntime}
+              onSyncControlProfile={(profile) => {
+                setControlProfiles((prev) => {
+                  const exists = prev.some((p) => p.id === profile.id);
+                  return exists
+                    ? prev.map((p) => (p.id === profile.id ? profile : p))
+                    : [...prev, profile];
+                });
+              }}
+              onLogInfo={(source, message) => addLog('INFO', source, message)}
               onClearCache={() => {
                 Object.values(STORAGE_KEYS).forEach((k) => localStorage.removeItem(k));
                 setInstances(DEFAULT_INSTANCES);
