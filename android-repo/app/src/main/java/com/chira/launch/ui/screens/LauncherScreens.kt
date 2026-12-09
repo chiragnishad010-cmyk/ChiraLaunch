@@ -224,7 +224,7 @@ fun VersionsScreen(app: ChiraApplication, onLog: (String) -> Unit) {
                     .url("https://launchermeta.mojang.com/mc/game/version_manifest_v2.json")
                     .build()
                 app.httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                    if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
                     ChiraJson.instance.decodeFromString(
                         VersionManifestV2.serializer(),
                         resp.body?.string().orEmpty()
