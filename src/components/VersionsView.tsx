@@ -204,22 +204,25 @@ export function VersionsView({
                 <td className="py-2.5 px-4 font-mono text-slate-400 dark:text-slate-500 hidden md:table-cell">
                   {v.sha1 ? `${v.sha1.slice(0, 12)}…` : '—'}
                 </td>
-                <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-3">
-                  <button
-                    type="button"
-                    onClick={() => void inspectVersion(v)}
-                    className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                  >
-                    <Info className="w-3.5 h-3.5" />
-                    Inspect
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onQueueVersionInstall(v)}
-                    className="font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
-                  >
-                    Install
-                  </button>
+                <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                  <div className="inline-flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void inspectVersion(v)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer"
+                    >
+                      <Info className="w-3.5 h-3.5" />
+                      Inspect
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onQueueVersionInstall(v)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Install
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}

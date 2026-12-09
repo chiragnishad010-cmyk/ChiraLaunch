@@ -1,6 +1,7 @@
 package com.chira.launch.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -221,11 +223,23 @@ fun InstancesScreen(app: ChiraApplication) {
 }
 
 @Composable
-fun VersionsScreen(app: ChiraApplication, onLog: (String) -> Unit) {
+fun VersionsScreen(app: ChiraApplication, downloadThreads: Int, onLog: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val installState by app.versionInstaller.state.collectAsState()
     var versions by remember { mutableStateOf<List<VersionSummary>>(emptyList()) }
     var filter by remember { mutableStateOf("release") }
     var search by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var installedVersionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    fun refreshInstalledFlags(list: List<VersionSummary>) {
+        installedVersionIds = list
+            .asSequence()
+            .take(200)
+            .filter { app.versionInstaller.isVersionInstalled(app.chiraRootDir, it.id) }
+            .map { it.id }
+            .toSet()
+    }
 
     LaunchedEffect(Unit) {
         try {
@@ -242,6 +256,7 @@ fun VersionsScreen(app: ChiraApplication, onLog: (String) -> Unit) {
                 }
             }
             versions = manifest.versions
+            refreshInstalledFlags(manifest.versions)
             onLog("[INFO] Loaded ${manifest.versions.size} versions from Mojang manifest v2.")
         } catch (ex: Exception) {
             error = "Could not load Mojang manifest: ${ex.message}"
@@ -261,7 +276,10 @@ fun VersionsScreen(app: ChiraApplication, onLog: (String) -> Unit) {
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             listOf("release" to "Releases", "snapshot" to "Snapshots", "old_beta" to "Beta", "old_alpha" to "Alpha").forEach { (key, label) ->
                 if (filter == key) {
                     Button(onClick = { filter = key }) { Text(label) }
@@ -270,9 +288,42 @@ fun VersionsScreen(app: ChiraApplication, onLog: (String) -> Unit) {
                 }
             }
         }
+        if (installState.versionId.isNotBlank()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (installState.active) "Installing ${installState.versionId}..." else installState.statusText,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    if (installState.active) {
+                        Text(
+                            text = installState.statusText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (installState.totalFiles > 0) {
+                            LinearProgressIndicator(
+                                progress = {
+                                    (installState.completedFiles.toFloat() / installState.totalFiles.toFloat()).coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            }
+        }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(filtered.take(120), key = { it.id }) { item ->
+                val isInstallingThis = installState.active && installState.versionId == item.id
+                val isInstalled = item.id in installedVersionIds
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -282,16 +333,55 @@ fun VersionsScreen(app: ChiraApplication, onLog: (String) -> Unit) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(item.id, fontFamily = FontFamily.Monospace)
                             Text(
-                                "${item.type} · ${item.releaseTime.take(10)}",
+                                "${item.type} · ${item.releaseTime.take(10)}${if (isInstalled) " · Installed" else ""}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        OutlinedButton(onClick = { onLog("[INFO] Queued version metadata for ${item.id}") }) {
-                            Text(stringResource(R.string.action_install))
+                        if (isInstalled && !isInstallingThis) {
+                            OutlinedButton(
+                                enabled = !installState.active,
+                                onClick = {
+                                    scope.launch {
+                                        app.versionInstaller.installVersion(item, app.chiraRootDir, downloadThreads, onLog)
+                                        refreshInstalledFlags(versions)
+                                    }
+                                }
+                            ) {
+                                Text("Verify")
+                            }
+                        } else {
+                            Button(
+                                enabled = !installState.active,
+                                onClick = {
+                                    scope.launch {
+                                        val res = app.versionInstaller.installVersion(item, app.chiraRootDir, downloadThreads, onLog)
+                                        if (res.isSuccess) {
+                                            val meta = res.getOrNull()
+                                            app.database.instanceDao().upsert(
+                                                InstanceEntity(
+                                                    id = "mc-${item.id}",
+                                                    name = "Minecraft ${item.id}",
+                                                    minecraftVersion = item.id,
+                                                    javaVersionOverride = meta?.javaVersion?.majorVersion
+                                                )
+                                            )
+                                            refreshInstalledFlags(versions)
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text(
+                                    if (isInstallingThis) {
+                                        if (installState.totalFiles > 0) "${installState.completedFiles}/${installState.totalFiles}" else "..."
+                                    } else {
+                                        stringResource(R.string.action_install)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -453,14 +543,39 @@ fun AccountsScreen(app: ChiraApplication, onLog: (String) -> Unit) {
 }
 
 @Composable
-fun DownloadsScreen() {
-    Column(modifier = Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Download queue is empty", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "Select a Minecraft version in Versions or a mod in Mods to start a SHA-1 / SHA-512 verified parallel download using DownloadForegroundService.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+fun DownloadsScreen(app: ChiraApplication) {
+    val installState by app.versionInstaller.state.collectAsState()
+    Column(modifier = Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (installState.versionId.isNotBlank()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Minecraft ${installState.versionId}", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        installState.statusText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (installState.active && installState.totalFiles > 0) {
+                        LinearProgressIndicator(
+                            progress = {
+                                (installState.completedFiles.toFloat() / installState.totalFiles.toFloat()).coerceIn(0f, 1f)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        } else {
+            Text("Download queue is empty", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Tap Install on any Minecraft version in Versions to start a SHA-1 verified parallel download.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 

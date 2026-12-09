@@ -8,6 +8,7 @@ import androidx.room.Room
 import com.chira.launch.auth.MicrosoftAuthClient
 import com.chira.launch.auth.SecureTokenStore
 import com.chira.launch.data.ChiraDatabase
+import com.chira.launch.install.VersionInstaller
 import com.chira.launch.mods.ModrinthClient
 import com.chira.launch.runtime.RuntimeManager
 import com.chira.launch.update.GitHubUpdater
@@ -36,6 +37,8 @@ class ChiraApplication : Application() {
     lateinit var runtimeManager: RuntimeManager
         private set
     lateinit var gitHubUpdater: GitHubUpdater
+        private set
+    lateinit var versionInstaller: VersionInstaller
         private set
 
     override fun onCreate() {
@@ -71,6 +74,7 @@ class ChiraApplication : Application() {
         microsoftAuth = MicrosoftAuthClient(httpClient)
         modrinthClient = ModrinthClient(httpClient)
         gitHubUpdater = GitHubUpdater(httpClient)
+        versionInstaller = VersionInstaller(httpClient)
 
         createNotificationChannels()
     }

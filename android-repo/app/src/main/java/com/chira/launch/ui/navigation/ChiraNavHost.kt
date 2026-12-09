@@ -145,11 +145,13 @@ fun ChiraNavHost(
                     )
                 }
                 composable(ChiraRoute.INSTANCES.route) { InstancesScreen(app = app) }
-                composable(ChiraRoute.VERSIONS.route) { VersionsScreen(app = app, onLog = { logs.add(it) }) }
+                composable(ChiraRoute.VERSIONS.route) {
+                    VersionsScreen(app = app, downloadThreads = downloadThreads, onLog = { logs.add(it) })
+                }
                 composable(ChiraRoute.MODS.route) { ModsScreen(app = app) }
                 composable(ChiraRoute.CONTROLS.route) { ControlsPreviewScreen(onLog = { logs.add(it) }) }
                 composable(ChiraRoute.ACCOUNTS.route) { AccountsScreen(app = app, onLog = { logs.add(it) }) }
-                composable(ChiraRoute.DOWNLOADS.route) { DownloadsScreen() }
+                composable(ChiraRoute.DOWNLOADS.route) { DownloadsScreen(app = app) }
                 composable(ChiraRoute.CONSOLE.route) { ConsoleScreen(logs = logs, onClear = { logs.clear() }) }
                 composable(ChiraRoute.UPDATES.route) {
                     UpdatesScreen(
