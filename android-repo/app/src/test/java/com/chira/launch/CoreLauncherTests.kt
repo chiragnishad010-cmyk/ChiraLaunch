@@ -6,6 +6,8 @@ import com.chira.launch.game.LaunchCommandBuilder
 import com.chira.launch.game.LaunchContext
 import com.chira.launch.game.RuleEnvironment
 import com.chira.launch.install.HashVerifier
+import com.chira.launch.net.DownloadArtifact
+import com.chira.launch.net.LibraryDownloads
 import com.chira.launch.net.LibraryEntry
 import com.chira.launch.net.OsRule
 import com.chira.launch.net.RuleEntry
@@ -195,5 +197,37 @@ class CoreLauncherTests {
         assertNotNull(manifest)
         assertEquals("ChiraLaunch.apk", manifest?.apkFileName)
         assertEquals(1, manifest?.changedFiles?.size)
+    }
+
+    @Test
+    fun nativeClassifierLibraryResolvesWithoutPlainJar404() {
+        val lwjglNative = LibraryEntry(
+            name = "org.lwjgl.lwjgl:lwjgl-platform:2.9.1",
+            natives = mapOf("linux" to "natives-linux", "windows" to "natives-windows"),
+            rules = listOf(
+                RuleEntry(action = "allow"),
+                RuleEntry(action = "disallow", os = OsRule(name = "osx"))
+            ),
+            downloads = LibraryDownloads(
+                artifact = null,
+                classifiers = mapOf(
+                    "natives-linux" to DownloadArtifact(
+                        path = "org/lwjgl/lwjgl/lwjgl-platform/2.9.1/lwjgl-platform-2.9.1-natives-linux.jar",
+                        sha1 = "aa90d0f3e60870f0",
+                        size = 1234L,
+                        url = "https://libraries.minecraft.net/org/lwjgl/lwjgl/lwjgl-platform/2.9.1/lwjgl-platform-2.9.1-natives-linux.jar"
+                    )
+                )
+            )
+        )
+        val resolved = LaunchCommandBuilder.resolveLibraryDownloads(
+            lwjglNative,
+            RuleEnvironment(osName = "linux", arch = "arm64")
+        )
+        assertEquals(1, resolved.size)
+        assertTrue(resolved.first().url.endsWith("lwjgl-platform-2.9.1-natives-linux.jar"))
+
+        val archRules = listOf(RuleEntry(action = "allow", os = OsRule(name = "linux", arch = "aarch64")))
+        assertTrue(LaunchCommandBuilder.matchesRules(archRules, RuleEnvironment(osName = "linux", arch = "arm64")))
     }
 }

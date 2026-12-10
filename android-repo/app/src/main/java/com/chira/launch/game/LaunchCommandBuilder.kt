@@ -39,7 +39,22 @@ data class LaunchContext(
     val customGameArgs: List<String> = emptyList()
 )
 
+data class ResolvedLibraryArtifact(
+    val relativePath: String,
+    val url: String,
+    val sha1: String = "",
+    val size: Long = 0L
+)
+
 object LaunchCommandBuilder {
+
+    private fun matchesArch(ruleArch: String?, envArch: String): Boolean {
+        if (ruleArch == null) return true
+        if (ruleArch.equals(envArch, ignoreCase = true)) return true
+        val normRule = if (ruleArch.equals("aarch64", ignoreCase = true)) "arm64" else ruleArch.lowercase()
+        val normEnv = if (envArch.equals("aarch64", ignoreCase = true)) "arm64" else envArch.lowercase()
+        return normRule == normEnv
+    }
 
     /** Evaluates Mojang rule arrays; empty rules always match. */
     fun matchesRules(rules: List<RuleEntry>, env: RuleEnvironment): Boolean {
@@ -48,7 +63,7 @@ object LaunchCommandBuilder {
         for (rule in rules) {
             val osMatches = rule.os == null || (
                 (rule.os.name == null || rule.os.name.equals(env.osName, ignoreCase = true)) &&
-                    (rule.os.arch == null || rule.os.arch.equals(env.arch, ignoreCase = true))
+                    matchesArch(rule.os.arch, env.arch)
                 )
             val featuresMatch = rule.features.all { (key, expected) ->
                 (env.features[key] ?: false) == expected
@@ -90,6 +105,64 @@ object LaunchCommandBuilder {
         lib.downloads?.artifact?.url?.let { return it }
         val repo = (lib.url ?: "https://libraries.minecraft.net/").trimEnd('/')
         return "$repo/${mavenCoordToPath(lib.name)}"
+    }
+
+    /**
+     * Resolves all downloadable artifacts for a library entry in the given [env],
+     * including legacy Mojang native classifiers (e.g. lwjgl-platform natives-linux)
+     * without falling back to nonexistent plain JAR URLs.
+     */
+    fun resolveLibraryDownloads(
+        lib: LibraryEntry,
+        env: RuleEnvironment = RuleEnvironment()
+    ): List<ResolvedLibraryArtifact> {
+        if (!matchesRules(lib.rules, env)) return emptyList()
+        val resolved = mutableListOf<ResolvedLibraryArtifact>()
+        val downloads = lib.downloads
+        if (downloads == null) {
+            if (lib.natives.isEmpty()) {
+                resolved += ResolvedLibraryArtifact(
+                    relativePath = mavenCoordToPath(lib.name),
+                    url = resolveLibraryUrl(lib)
+                )
+            } else {
+                val nativeTemplate = lib.natives[env.osName]
+                if (!nativeTemplate.isNullOrBlank()) {
+                    val classifier = nativeTemplate.replace("\${arch}", "64")
+                    val repo = (lib.url ?: "https://libraries.minecraft.net/").trimEnd('/')
+                    val path = mavenCoordToPath("${lib.name}:$classifier")
+                    resolved += ResolvedLibraryArtifact(relativePath = path, url = "$repo/$path")
+                }
+            }
+            return resolved
+        }
+
+        downloads.artifact?.let { artifact ->
+            if (artifact.url.isNotBlank()) {
+                resolved += ResolvedLibraryArtifact(
+                    relativePath = artifact.path?.takeIf { it.isNotBlank() } ?: mavenCoordToPath(lib.name),
+                    url = artifact.url,
+                    sha1 = artifact.sha1,
+                    size = artifact.size
+                )
+            }
+        }
+
+        val nativeTemplate = lib.natives[env.osName]
+        if (!nativeTemplate.isNullOrBlank()) {
+            val classifierKey = nativeTemplate.replace("\${arch}", "64")
+            val classifierArtifact = downloads.classifiers[classifierKey]
+            if (classifierArtifact != null && classifierArtifact.url.isNotBlank()) {
+                resolved += ResolvedLibraryArtifact(
+                    relativePath = classifierArtifact.path?.takeIf { it.isNotBlank() }
+                        ?: mavenCoordToPath("${lib.name}:$classifierKey"),
+                    url = classifierArtifact.url,
+                    sha1 = classifierArtifact.sha1,
+                    size = classifierArtifact.size
+                )
+            }
+        }
+        return resolved
     }
 
     /** Merges a loader version JSON (child) over its Mojang parent, with child libraries winning. */

@@ -104,40 +104,44 @@ class VersionInstaller(private val http: OkHttpClient) {
             jsonFile.writeText(rawMeta)
 
             val meta = ChiraJson.instance.decodeFromString(VersionMetadata.serializer(), rawMeta)
-            val tasks = mutableListOf<DownloadTask>()
+            val tasksByDest = LinkedHashMap<String, DownloadTask>()
+            fun enqueueTask(task: DownloadTask) {
+                tasksByDest.putIfAbsent(task.destination.absolutePath, task)
+            }
 
             // 1. Client JAR
             val clientDl = meta.downloads?.client
                 ?: throw IllegalStateException("Version ${summary.id} has no client download artifact.")
-            tasks += DownloadTask(
-                id = "client-${summary.id}",
-                url = clientDl.url,
-                destination = File(versionDir, "${summary.id}.jar"),
-                expectedHash = clientDl.sha1,
-                hashAlgorithm = "SHA-1",
-                expectedSize = clientDl.size
+            enqueueTask(
+                DownloadTask(
+                    id = "client-${summary.id}",
+                    url = clientDl.url,
+                    destination = File(versionDir, "${summary.id}.jar"),
+                    expectedHash = clientDl.sha1,
+                    hashAlgorithm = "SHA-1",
+                    expectedSize = clientDl.size
+                )
             )
 
-            // 2. Libraries filtered by ARM64 Linux rules
+            // 2. Libraries + native classifiers filtered by ARM64 Linux rules
             val env = RuleEnvironment(osName = "linux", arch = "arm64")
             val librariesRoot = File(chiraRootDir, "libraries")
             for (lib in meta.libraries) {
-                if (!LaunchCommandBuilder.matchesRules(lib.rules, env)) continue
-                val artifact = lib.downloads?.artifact
-                val relPath = artifact?.path?.takeIf { it.isNotBlank() }
-                    ?: LaunchCommandBuilder.mavenCoordToPath(lib.name)
-                val url = artifact?.url ?: LaunchCommandBuilder.resolveLibraryUrl(lib)
-                tasks += DownloadTask(
-                    id = "lib-${lib.name}",
-                    url = url,
-                    destination = File(librariesRoot, relPath),
-                    expectedHash = artifact?.sha1.orEmpty(),
-                    hashAlgorithm = "SHA-1",
-                    expectedSize = artifact?.size ?: 0L
-                )
+                for (resolved in LaunchCommandBuilder.resolveLibraryDownloads(lib, env)) {
+                    enqueueTask(
+                        DownloadTask(
+                            id = "lib-${lib.name}-${resolved.relativePath}",
+                            url = resolved.url,
+                            destination = File(librariesRoot, resolved.relativePath),
+                            expectedHash = resolved.sha1,
+                            hashAlgorithm = "SHA-1",
+                            expectedSize = resolved.size
+                        )
+                    )
+                }
             }
 
-            // 3. Asset Index + Hashed Asset Objects
+            // 3. Asset Index + Hashed Asset Objects (deduplicated by object hash/path)
             val assetsRoot = File(chiraRootDir, "assets")
             meta.assetIndex?.let { idx ->
                 val idxFile = File(assetsRoot, "indexes/${idx.id}.json")
@@ -158,18 +162,21 @@ class VersionInstaller(private val http: OkHttpClient) {
                     val size = entry["size"]?.jsonPrimitive?.longOrNull ?: 0L
                     if (hash.length >= 2) {
                         val prefix = hash.substring(0, 2)
-                        tasks += DownloadTask(
-                            id = "asset-$hash",
-                            url = "https://resources.download.minecraft.net/$prefix/$hash",
-                            destination = File(assetsRoot, "objects/$prefix/$hash"),
-                            expectedHash = hash,
-                            hashAlgorithm = "SHA-1",
-                            expectedSize = size
+                        enqueueTask(
+                            DownloadTask(
+                                id = "asset-$hash",
+                                url = "https://resources.download.minecraft.net/$prefix/$hash",
+                                destination = File(assetsRoot, "objects/$prefix/$hash"),
+                                expectedHash = hash,
+                                hashAlgorithm = "SHA-1",
+                                expectedSize = size
+                            )
                         )
                     }
                 }
             }
 
+            val tasks = tasksByDest.values.toList()
             onLog("[INFO] Starting verified install for ${summary.id}: ${tasks.size} files queued ($concurrency threads).")
             val downloader = ParallelDownloader(http = http, concurrency = concurrency)
             var finalBytes = 0L
