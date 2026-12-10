@@ -32,7 +32,7 @@ class SettingsRepository(private val context: Context) {
             darkTheme = prefs[Keys.DARK_THEME] ?: true,
             defaultRamMb = (prefs[Keys.DEFAULT_RAM_MB] ?: 2048).coerceIn(512, 8192),
             downloadThreads = (prefs[Keys.DOWNLOAD_THREADS] ?: 12).coerceIn(4, 16),
-            renderer = prefs[Keys.RENDERER] ?: "mobileglues",
+            renderer = prefs[Keys.RENDERER] ?: "gl4es",
             azureClientIdOverride = prefs[Keys.AZURE_CLIENT_ID_OVERRIDE] ?: "",
             curseForgeApiKeyOverride = prefs[Keys.CURSEFORGE_API_KEY_OVERRIDE] ?: "",
             autoHideControlsOnHardwareInput = prefs[Keys.AUTO_HIDE_CONTROLS] ?: true,

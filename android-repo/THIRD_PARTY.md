@@ -1,21 +1,22 @@
-# Third-Party Licenses
+# Third-Party Open-Source Notices
 
-ChiraLaunch respects the licenses of all libraries and external runtime components:
+ChiraLaunch incorporates and bundles prebuilt binaries from the following open-source projects at APK build time:
 
-## Android App Dependencies
-- **AndroidX Core, Lifecycle, Activity Compose, Navigation, Room, DataStore, Security Crypto** — Apache License 2.0
-- **Jetpack Compose & Material 3** — Apache License 2.0
-- **Kotlin Standard Library, Coroutines, Kotlinx Serialization** — Apache License 2.0
-- **OkHttp (Square)** — Apache License 2.0
-- **JUnit 4** — Eclipse Public License 1.0
+1. **PojavLauncher** (`libpojavexec.so`, `libpojavexec_awt.so`, `libexithook.so`, `libltw.so`, `lwjgl-glfw-classes.jar`, Caciocavallo bridge jars)
+   - Upstream: https://github.com/PojavLauncherTeam/PojavLauncher (release `gladiolus`)
+   - License: GNU Lesser General Public License v3.0 (LGPL-3.0)
 
-## External Native Runtime Components (Strategy b — Downloaded Separately, Not Bundled)
-- **OpenJDK 8 / 17 / 21 for Android** (`PojavLauncherTeam/android-openjdk-build-multiarch`) — GPL-2.0 with Classpath Exception
-- **GL4ES** (`PojavLauncherTeam/gl4es`) — MIT License
-- **MobileGlues** (`MobileGL-Dev/MobileGlues`) — LGPL-2.1 License
-- **PojavLauncher GLFW Android Bridge** (`PojavLauncherTeam/PojavLauncher`) — LGPL-3.0 License
-- **LWJGL 2 / LWJGL 3** — BSD-3-Clause License
+2. **OpenJDK for Android (arm64-v8a / x86_64)** (Java 8, Java 17, Java 21 runtimes)
+   - Upstream: https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch
+   - License: GNU General Public License v2.0 with the Classpath Exception (GPL-2.0-with-classpath-exception)
 
-## Notices
-- Minecraft is a trademark of Mojang Synergies AB.
-- Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
+3. **GL4ES** (`libgl4es_114.so`)
+   - Upstream: https://github.com/PojavLauncherTeam/gl4es
+   - License: MIT License
+
+4. **LWJGL & OpenAL Soft & FreeType**
+   - Licenses: BSD-3-Clause (LWJGL), LGPL-2.0+ (OpenAL Soft), FTL / GPLv2 (FreeType)
+
+5. **MobileGlues** (optional in-app downloadable OpenGL 4.0+ translator)
+   - Upstream: https://github.com/MobileGL-Dev/MobileGlues-release
+   - License: LGPL-2.1

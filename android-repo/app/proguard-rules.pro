@@ -14,3 +14,12 @@
 -keepclasseswithmembers class com.chira.launch.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+# Keep JNI bridge classes & callbacks expected by libpojavexec.so / libexithook.so
+-keep class com.oracle.dalvik.** { *; }
+-keep class net.kdt.pojavlaunch.** { *; }
+-keep class org.lwjgl.glfw.** { *; }
+-keepclassmembers class * {
+    @dalvik.annotation.optimization.CriticalNative <methods>;
+}
+

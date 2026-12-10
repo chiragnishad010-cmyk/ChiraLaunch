@@ -19,6 +19,7 @@ import com.chira.launch.render.InputBridge
 import com.chira.launch.runtime.LaunchReadiness
 import com.chira.launch.runtime.RuntimeManager
 import com.chira.launch.update.GitHubUpdater
+import net.kdt.pojavlaunch.utils.JREUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -243,6 +244,12 @@ class CoreLauncherTests {
         assertEquals(21, RuntimeManager.inferRequiredJavaMajor("1.21.4"))
         assertEquals(21, RuntimeManager.inferRequiredJavaMajor("24w14a"))
 
+        assertEquals("jre", RuntimeManager.jreAssetDirForMajor(8))
+        assertEquals("jre-new", RuntimeManager.jreAssetDirForMajor(17))
+        assertEquals("jre-21", RuntimeManager.jreAssetDirForMajor(21))
+        assertEquals("arm64", RuntimeManager.pickTarballArch(listOf("arm64-v8a", "armeabi-v7a")))
+        assertEquals("x86_64", RuntimeManager.pickTarballArch(listOf("x86_64")))
+
         val tmpDir = File.createTempFile("chira_rt_test", "").apply {
             delete()
             mkdirs()
@@ -258,5 +265,49 @@ class CoreLauncherTests {
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun jreUtilsAndSplitCommandDetectLayouts() {
+        val jre8Root = File.createTempFile("chira_jre8_layout", "").apply {
+            delete()
+            File(this, "lib/aarch64/server").mkdirs()
+        }
+        val jre17Root = File.createTempFile("chira_jre17_layout", "").apply {
+            delete()
+            File(this, "lib/server").mkdirs()
+        }
+        try {
+            assertEquals("lib/aarch64", JREUtils.findJreLibSubdir(jre8Root.absolutePath))
+            assertEquals("lib", JREUtils.findJreLibSubdir(jre17Root.absolutePath))
+        } finally {
+            jre8Root.deleteRecursively()
+            jre17Root.deleteRecursively()
+        }
+
+        val version = VersionMetadata(
+            id = "1.8",
+            mainClass = "net.minecraft.client.main.Main",
+            minecraftArguments = "--username \${auth_player_name}"
+        )
+        val split = LaunchCommandBuilder.buildSplitCommand(
+            version = version,
+            ctx = LaunchContext(
+                authPlayerName = "PlayerOne",
+                versionName = "1.8",
+                gameDirectory = "/mc",
+                assetsRoot = "/assets",
+                assetsIndexName = "1.8",
+                authUuid = "uuid",
+                authAccessToken = "0",
+                userType = "legacy",
+                versionType = "release",
+                nativesDirectory = "/natives",
+                classpath = "/mc/client.jar"
+            )
+        )
+        assertEquals("net.minecraft.client.main.Main", split.mainClass)
+        assertTrue(split.gameArgs.contains("PlayerOne"))
+        assertTrue(split.jvmArgs.contains("-Xmx2048M"))
     }
 }

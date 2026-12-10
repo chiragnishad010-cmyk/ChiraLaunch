@@ -11,3 +11,7 @@
 *.jks
 *.keystore
 !debug.keystore
+app/src/main/jniLibs/
+app/src/main/assets/components/
+app/src/main/assets/resolv.conf
+

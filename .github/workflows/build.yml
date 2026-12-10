@@ -89,6 +89,89 @@ jobs:
           set -o pipefail
           gradle testDebugUnitTest --stacktrace --console=plain 2>&1 | tee build-error.log
 
+      - name: Cache PojavLauncher native runtime package (gladiolus)
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/chira-pojav
+          key: chira-pojav-gladiolus-v1
+
+      - name: Bundle PojavLauncher native .so & OpenJDK 8/17/21 components
+        env:
+          INCLUDE_X86_64: ${{ github.event.inputs.include_x86_64 || 'false' }}
+        run: |
+          mkdir -p ~/.cache/chira-pojav
+          POJAV_APK="$HOME/.cache/chira-pojav/PojavLauncher-gladiolus.apk"
+          if [ ! -s "$POJAV_APK" ]; then
+            curl -fL --retry 3 --retry-delay 5 \
+              "https://github.com/PojavLauncherTeam/PojavLauncher/releases/download/gladiolus/PojavLauncher.apk" \
+              -o "$POJAV_APK"
+          fi
+          export POJAV_APK
+          python3 - <<'PY'
+          import os, shutil, zipfile
+
+          apk_path = os.environ["POJAV_APK"]
+          include_x86 = os.environ.get("INCLUDE_X86_64", "false").lower() == "true"
+
+          jni_dir = os.path.join("app", "src", "main", "jniLibs")
+          comp_dir = os.path.join("app", "src", "main", "assets", "components")
+          resolv_dst = os.path.join("app", "src", "main", "assets", "resolv.conf")
+
+          shutil.rmtree(jni_dir, ignore_errors=True)
+          shutil.rmtree(comp_dir, ignore_errors=True)
+          os.makedirs(os.path.join(jni_dir, "arm64-v8a"), exist_ok=True)
+          if include_x86:
+              os.makedirs(os.path.join(jni_dir, "x86_64"), exist_ok=True)
+          os.makedirs(comp_dir, exist_ok=True)
+
+          skip_arch_tarballs = {"bin-arm.tar.xz", "bin-x86.tar.xz"}
+          if not include_x86:
+              skip_arch_tarballs.add("bin-x86_64.tar.xz")
+
+          so_count = 0
+          comp_count = 0
+          wrote_resolv = False
+
+          with zipfile.ZipFile(apk_path, "r") as zf:
+              for info in zf.infolist():
+                  if info.is_dir():
+                      continue
+                  name = info.filename
+                  if name.startswith("lib/arm64-v8a/") and name.endswith(".so"):
+                      dst = os.path.join(jni_dir, "arm64-v8a", os.path.basename(name))
+                      with zf.open(info) as src, open(dst, "wb") as out:
+                          shutil.copyfileobj(src, out)
+                      so_count += 1
+                  elif include_x86 and name.startswith("lib/x86_64/") and name.endswith(".so"):
+                      dst = os.path.join(jni_dir, "x86_64", os.path.basename(name))
+                      with zf.open(info) as src, open(dst, "wb") as out:
+                          shutil.copyfileobj(src, out)
+                      so_count += 1
+                  elif name.startswith("assets/components/"):
+                      rel = name[len("assets/components/"):]
+                      if not rel or os.path.basename(rel) in skip_arch_tarballs:
+                          continue
+                      dst = os.path.join(comp_dir, rel)
+                      os.makedirs(os.path.dirname(dst), exist_ok=True)
+                      with zf.open(info) as src, open(dst, "wb") as out:
+                          shutil.copyfileobj(src, out)
+                      comp_count += 1
+                  elif name == "assets/resolv.conf":
+                      os.makedirs(os.path.dirname(resolv_dst), exist_ok=True)
+                      with zf.open(info) as src, open(resolv_dst, "wb") as out:
+                          shutil.copyfileobj(src, out)
+                      wrote_resolv = True
+
+          if not wrote_resolv:
+              os.makedirs(os.path.dirname(resolv_dst), exist_ok=True)
+              with open(resolv_dst, "w") as f:
+                  f.write("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
+
+          print(f"Bundled {so_count} native .so libraries and {comp_count} runtime component files.")
+          if so_count == 0 or comp_count == 0:
+              raise SystemExit("Expected PojavLauncher native .so and component assets were not found in APK!")
+          PY
+
       - name: Assemble ChiraLaunch.apk
         env:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
@@ -243,11 +326,80 @@ jobs:
             echo "has_keystore=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Cache PojavLauncher native runtime package (gladiolus)
+        if: steps.check_signing.outputs.has_keystore == 'true'
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/chira-pojav
+          key: chira-pojav-gladiolus-v1
+
+      - name: Bundle PojavLauncher native .so & OpenJDK 8/17/21 components
+        if: steps.check_signing.outputs.has_keystore == 'true'
+        env:
+          INCLUDE_X86_64: ${{ github.event.inputs.include_x86_64 || 'false' }}
+        run: |
+          mkdir -p ~/.cache/chira-pojav
+          POJAV_APK="$HOME/.cache/chira-pojav/PojavLauncher-gladiolus.apk"
+          if [ ! -s "$POJAV_APK" ]; then
+            curl -fL --retry 3 --retry-delay 5 \
+              "https://github.com/PojavLauncherTeam/PojavLauncher/releases/download/gladiolus/PojavLauncher.apk" \
+              -o "$POJAV_APK"
+          fi
+          export POJAV_APK
+          python3 - <<'PY'
+          import os, shutil, zipfile
+
+          apk_path = os.environ["POJAV_APK"]
+          include_x86 = os.environ.get("INCLUDE_X86_64", "false").lower() == "true"
+
+          jni_dir = os.path.join("app", "src", "main", "jniLibs")
+          comp_dir = os.path.join("app", "src", "main", "assets", "components")
+          resolv_dst = os.path.join("app", "src", "main", "assets", "resolv.conf")
+
+          shutil.rmtree(jni_dir, ignore_errors=True)
+          shutil.rmtree(comp_dir, ignore_errors=True)
+          os.makedirs(os.path.join(jni_dir, "arm64-v8a"), exist_ok=True)
+          if include_x86:
+              os.makedirs(os.path.join(jni_dir, "x86_64"), exist_ok=True)
+          os.makedirs(comp_dir, exist_ok=True)
+
+          skip_arch_tarballs = {"bin-arm.tar.xz", "bin-x86.tar.xz"}
+          if not include_x86:
+              skip_arch_tarballs.add("bin-x86_64.tar.xz")
+
+          with zipfile.ZipFile(apk_path, "r") as zf:
+              for info in zf.infolist():
+                  if info.is_dir():
+                      continue
+                  name = info.filename
+                  if name.startswith("lib/arm64-v8a/") and name.endswith(".so"):
+                      dst = os.path.join(jni_dir, "arm64-v8a", os.path.basename(name))
+                      with zf.open(info) as src, open(dst, "wb") as out:
+                          shutil.copyfileobj(src, out)
+                  elif include_x86 and name.startswith("lib/x86_64/") and name.endswith(".so"):
+                      dst = os.path.join(jni_dir, "x86_64", os.path.basename(name))
+                      with zf.open(info) as src, open(dst, "wb") as out:
+                          shutil.copyfileobj(src, out)
+                  elif name.startswith("assets/components/"):
+                      rel = name[len("assets/components/"):]
+                      if not rel or os.path.basename(rel) in skip_arch_tarballs:
+                          continue
+                      dst = os.path.join(comp_dir, rel)
+                      os.makedirs(os.path.dirname(dst), exist_ok=True)
+                      with zf.open(info) as src, open(dst, "wb") as out:
+                          shutil.copyfileobj(src, out)
+                  elif name == "assets/resolv.conf":
+                      os.makedirs(os.path.dirname(resolv_dst), exist_ok=True)
+                      with zf.open(info) as src, open(resolv_dst, "wb") as out:
+                          shutil.copyfileobj(src, out)
+          PY
+
       - name: Assemble Release APK
         if: steps.check_signing.outputs.has_keystore == 'true'
         env:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
+          INCLUDE_X86_64: ${{ github.event.inputs.include_x86_64 || 'false' }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}

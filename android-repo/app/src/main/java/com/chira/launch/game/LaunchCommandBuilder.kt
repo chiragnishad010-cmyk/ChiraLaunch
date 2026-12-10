@@ -202,12 +202,17 @@ object LaunchCommandBuilder {
         return out
     }
 
-    fun buildCommand(
-        javaBinary: String,
+    data class SplitCommand(
+        val jvmArgs: List<String>,
+        val mainClass: String,
+        val gameArgs: List<String>
+    )
+
+    fun buildSplitCommand(
         version: VersionMetadata,
         ctx: LaunchContext,
         env: RuleEnvironment = RuleEnvironment()
-    ): List<String> {
+    ): SplitCommand {
         val placeholders = mapOf(
             "auth_player_name" to ctx.authPlayerName,
             "version_name" to ctx.versionName,
@@ -230,34 +235,52 @@ object LaunchCommandBuilder {
             "resolution_height" to ctx.resolutionHeight.toString()
         )
 
-        val cmd = mutableListOf(javaBinary)
+        val jvmArgs = mutableListOf<String>()
         val xms = (ctx.ramMb / 2).coerceAtLeast(256)
-        cmd += "-Xms${xms}M"
-        cmd += "-Xmx${ctx.ramMb}M"
-        cmd += ctx.customJvmArgs.filter { it.isNotBlank() }
+        jvmArgs += "-Xms${xms}M"
+        jvmArgs += "-Xmx${ctx.ramMb}M"
+        jvmArgs += ctx.customJvmArgs.filter { it.isNotBlank() }
 
         val modern = version.arguments
         if (modern != null && modern.jvm.isNotEmpty()) {
-            cmd += flattenArguments(modern.jvm, env).map { substitute(it, placeholders) }
+            jvmArgs += flattenArguments(modern.jvm, env).map { substitute(it, placeholders) }
         } else {
-            cmd += "-Djava.library.path=${ctx.nativesDirectory}"
-            cmd += "-cp"
-            cmd += ctx.classpath
+            jvmArgs += "-Djava.library.path=${ctx.nativesDirectory}"
+            jvmArgs += "-cp"
+            jvmArgs += ctx.classpath
         }
 
-        cmd += version.mainClass
-
+        val gameArgs = mutableListOf<String>()
         if (modern != null && modern.game.isNotEmpty()) {
-            cmd += flattenArguments(modern.game, env).map { substitute(it, placeholders) }
+            gameArgs += flattenArguments(modern.game, env).map { substitute(it, placeholders) }
         } else if (!version.minecraftArguments.isNullOrBlank()) {
-            cmd += version.minecraftArguments
+            gameArgs += version.minecraftArguments
                 .trim()
                 .split(Regex("\\s+"))
                 .map { substitute(it, placeholders) }
         }
+        gameArgs += ctx.customGameArgs.filter { it.isNotBlank() }
 
-        cmd += ctx.customGameArgs.filter { it.isNotBlank() }
-        return cmd
+        return SplitCommand(
+            jvmArgs = jvmArgs,
+            mainClass = version.mainClass,
+            gameArgs = gameArgs
+        )
+    }
+
+    fun buildCommand(
+        javaBinary: String,
+        version: VersionMetadata,
+        ctx: LaunchContext,
+        env: RuleEnvironment = RuleEnvironment()
+    ): List<String> {
+        val split = buildSplitCommand(version, ctx, env)
+        return buildList {
+            add(javaBinary)
+            addAll(split.jvmArgs)
+            add(split.mainClass)
+            addAll(split.gameArgs)
+        }
     }
 
     private fun flattenArguments(elements: List<kotlinx.serialization.json.JsonElement>, env: RuleEnvironment): List<String> {

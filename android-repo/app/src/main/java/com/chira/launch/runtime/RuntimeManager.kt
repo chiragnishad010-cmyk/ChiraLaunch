@@ -2,6 +2,7 @@ package com.chira.launch.runtime
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import com.chira.launch.install.HashVerifier
 import kotlinx.coroutines.CancellationException
@@ -23,7 +24,6 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.io.InputStream
 import java.util.zip.ZipInputStream
 
 data class RuntimeComponentSpec(
@@ -47,19 +47,26 @@ data class RuntimeInstallUiState(
     val error: String? = null
 )
 
+data class PreparedLaunchRuntime(
+    val javaHome: File,
+    val rendererId: String,
+    val rendererLibName: String,
+    val extraRendererDir: String?
+)
+
 sealed class LaunchReadiness {
     data object Ready : LaunchReadiness()
     data class MissingComponents(val missing: List<RuntimeComponentSpec>, val guidance: String) : LaunchReadiness()
 }
 
 /**
- * Strategy (b) Runtime & Renderer Manager:
- * Installs, SHA-256 verifies, and tracks Android bionic OpenJDK and OpenGL translators
- * inside app-private storage (`filesDir/runtimes`). Also detects native JNI shared
- * libraries bundled in `nativeLibraryDir`.
+ * Runtime & Renderer Manager:
+ * Automatically extracts bundled OpenJDK 8/17/21, LWJGL3, Caciocavallo, security patches,
+ * and native PojavLauncher renderers/bridges packaged in the APK on first launch, and also
+ * supports SHA-256 verified downloads/imports into `filesDir/runtimes`.
  */
 class RuntimeManager(
-    private val runtimeRoot: File,
+    val runtimeRoot: File,
     private val http: OkHttpClient? = null
 ) {
 
@@ -91,6 +98,20 @@ class RuntimeManager(
                 }
             }
             return 21
+        }
+
+        fun jreAssetDirForMajor(majorVersion: Int): String = when {
+            majorVersion <= 8 -> "jre"
+            majorVersion <= 17 -> "jre-new"
+            else -> "jre-21"
+        }
+
+        fun pickTarballArch(supportedAbis: List<String>): String {
+            val primary = supportedAbis.firstOrNull().orEmpty().lowercase()
+            return when {
+                primary == "x86_64" || primary == "amd64" -> "x86_64"
+                else -> "arm64"
+            }
         }
     }
 
@@ -126,14 +147,38 @@ class RuntimeManager(
             abi = "arm64-v8a",
             license = "GPL-2.0 with Classpath Exception",
             upstreamRepo = "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch",
-            downloadUrl = null, // Import .tar.xz/.zip from phone storage until upstream tags a stable release
-            pinnedSha256 = "IMPORT_OR_BUILD_ANDROID_JRE21_TAR_XZ",
+            downloadUrl = null,
+            pinnedSha256 = "BUNDLED_IN_APK_COMPONENTS",
             relativeBinaryPath = "jre-21/bin/java",
             targetDirName = "jre-21"
         ),
         RuntimeComponentSpec(
+            id = "gl4es-arm64",
+            label = "GL4ES OpenGL 2.1/3.x Translator (Built-in)",
+            majorVersion = null,
+            abi = "arm64-v8a",
+            license = "MIT",
+            upstreamRepo = "https://github.com/PojavLauncherTeam/gl4es",
+            downloadUrl = null,
+            pinnedSha256 = "BUNDLED_IN_APK_JNILIBS",
+            relativeBinaryPath = "renderers/gl4es/libgl4es_114.so",
+            targetDirName = "renderers/gl4es"
+        ),
+        RuntimeComponentSpec(
+            id = "ltw-arm64",
+            label = "LTW OpenGL ES 3.x Translator (Built-in)",
+            majorVersion = null,
+            abi = "arm64-v8a",
+            license = "LGPL-3.0",
+            upstreamRepo = "https://github.com/PojavLauncherTeam/PojavLauncher",
+            downloadUrl = null,
+            pinnedSha256 = "BUNDLED_IN_APK_JNILIBS",
+            relativeBinaryPath = "renderers/ltw/libltw.so",
+            targetDirName = "renderers/ltw"
+        ),
+        RuntimeComponentSpec(
             id = "mobileglues-arm64",
-            label = "MobileGlues OpenGL 4.0+ Translator",
+            label = "MobileGlues OpenGL 4.0+ Translator (Optional)",
             majorVersion = null,
             abi = "arm64-v8a",
             license = "LGPL-2.1",
@@ -144,26 +189,14 @@ class RuntimeManager(
             targetDirName = "renderers/mobileglues"
         ),
         RuntimeComponentSpec(
-            id = "gl4es-arm64",
-            label = "GL4ES OpenGL 2.1/3.x Translator",
-            majorVersion = null,
-            abi = "arm64-v8a",
-            license = "MIT",
-            upstreamRepo = "https://github.com/PojavLauncherTeam/gl4es",
-            downloadUrl = null, // Import libgl4es_114.so or PojavLauncher.apk/.zip
-            pinnedSha256 = "IMPORT_LIBGL4ES_114_SO_OR_APK",
-            relativeBinaryPath = "renderers/gl4es/libgl4es_114.so",
-            targetDirName = "renderers/gl4es"
-        ),
-        RuntimeComponentSpec(
             id = "glfw-bridge-arm64",
-            label = "Android GLFW Surface & Input Bridge",
+            label = "Android GLFW Surface & Input Bridge (Built-in)",
             majorVersion = null,
             abi = "arm64-v8a",
             license = "LGPL-3.0",
             upstreamRepo = "https://github.com/PojavLauncherTeam/PojavLauncher",
-            downloadUrl = null, // Requires JNI bridge (.so) compiled with Android NDK into APK jniLibs
-            pinnedSha256 = "REQUIRES_NDK_JNI_SURFACE_BRIDGE",
+            downloadUrl = null,
+            pinnedSha256 = "BUNDLED_IN_APK_JNILIBS",
             relativeBinaryPath = "renderers/bridge/libpojavexec.so",
             targetDirName = "renderers/bridge"
         )
@@ -178,6 +211,11 @@ class RuntimeManager(
     fun resolveBinaryFile(spec: RuntimeComponentSpec, nativeLibraryDir: String? = null): File? {
         val privateFile = File(runtimeRoot, spec.relativeBinaryPath)
         if (privateFile.exists() && privateFile.length() > 0L) return privateFile
+        if (spec.majorVersion != null) {
+            // Check valid libjvm.so inside targetDir in case tarball unpacked libs cleanly
+            val homeDir = File(runtimeRoot, spec.targetDirName)
+            if (isValidJreHome(homeDir)) return File(homeDir, "bin/java")
+        }
         if (nativeLibraryDir != null && spec.relativeBinaryPath.endsWith(".so")) {
             val soName = File(spec.relativeBinaryPath).name
             val bundled = File(nativeLibraryDir, soName)
@@ -186,8 +224,41 @@ class RuntimeManager(
         return null
     }
 
-    fun isInstalled(spec: RuntimeComponentSpec, nativeLibraryDir: String? = null): Boolean {
-        return resolveBinaryFile(spec, nativeLibraryDir) != null
+    fun isValidJreHome(homeDir: File): Boolean {
+        if (!homeDir.isDirectory) return false
+        val candidates = listOf(
+            File(homeDir, "lib/aarch64/server/libjvm.so"),
+            File(homeDir, "lib/aarch64/client/libjvm.so"),
+            File(homeDir, "lib/amd64/server/libjvm.so"),
+            File(homeDir, "lib/server/libjvm.so"),
+            File(homeDir, "lib/client/libjvm.so")
+        )
+        return candidates.any { it.exists() && it.length() > 0L }
+    }
+
+    fun isBundledInApk(context: Context, spec: RuntimeComponentSpec, nativeLibraryDir: String? = null): Boolean {
+        if (spec.relativeBinaryPath.endsWith(".so")) {
+            val libDir = nativeLibraryDir ?: context.applicationInfo.nativeLibraryDir
+            return !libDir.isNullOrBlank() && File(libDir, File(spec.relativeBinaryPath).name).exists()
+        }
+        val major = spec.majorVersion ?: return false
+        val assetPath = "components/${jreAssetDirForMajor(major)}"
+        return try {
+            val items = context.assets.list(assetPath).orEmpty()
+            items.isNotEmpty()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isInstalled(
+        spec: RuntimeComponentSpec,
+        nativeLibraryDir: String? = null,
+        context: Context? = null
+    ): Boolean {
+        if (resolveBinaryFile(spec, nativeLibraryDir) != null) return true
+        if (context != null && isBundledInApk(context, spec, nativeLibraryDir)) return true
+        return false
     }
 
     fun hasNativeJniBridgeInApk(nativeLibraryDir: String?): Boolean {
@@ -198,23 +269,253 @@ class RuntimeManager(
     fun checkReadiness(
         requiredJavaMajor: Int,
         rendererId: String,
-        nativeLibraryDir: String? = null
+        nativeLibraryDir: String? = null,
+        context: Context? = null
     ): LaunchReadiness {
         val jreSpec = catalog.firstOrNull { it.majorVersion == requiredJavaMajor }
             ?: catalog.first { it.majorVersion == 21 }
-        val rendererSpec = catalog.firstOrNull { it.id.startsWith(rendererId) }
-            ?: catalog.first { it.id == "mobileglues-arm64" }
+        val requestedRenderer = catalog.firstOrNull { it.id.startsWith(rendererId) }
+            ?: catalog.first { it.id == "gl4es-arm64" }
+        // If user selected optional mobileglues before downloading it, fall back to built-in gl4es if present
+        val rendererSpec = if (!isInstalled(requestedRenderer, nativeLibraryDir, context)) {
+            val fallbackGl4es = catalog.first { it.id == "gl4es-arm64" }
+            if (isInstalled(fallbackGl4es, nativeLibraryDir, context)) fallbackGl4es else requestedRenderer
+        } else {
+            requestedRenderer
+        }
         val bridgeSpec = catalog.first { it.id == "glfw-bridge-arm64" }
 
-        val missing = listOf(jreSpec, rendererSpec, bridgeSpec).filterNot { isInstalled(it, nativeLibraryDir) }
+        val missing = listOf(jreSpec, rendererSpec, bridgeSpec).filterNot {
+            isInstalled(it, nativeLibraryDir, context)
+        }
         if (missing.isEmpty()) return LaunchReadiness.Ready
 
         val names = missing.joinToString(", ") { it.label }
         return LaunchReadiness.MissingComponents(
             missing = missing,
             guidance = "Missing required native runtime components (Java $requiredJavaMajor, $rendererId): $names. " +
-                "Open the Runtimes screen to download or import OpenJDK & renderer packages into ${runtimeRoot.absolutePath}."
+                "Build ChiraLaunch.apk via GitHub Actions to auto-bundle runtimes, or install manually in Runtimes."
         )
+    }
+
+    /**
+     * Ensures OpenJDK ([requiredJavaMajor]), LWJGL3, Caciocavallo, security policies, and resolv.conf
+     * are extracted from APK assets into `filesDir/runtimes` once (stamp-checked), and resolves
+     * active renderer settings with seamless fallback to bundled GL4ES.
+     */
+    suspend fun ensureReadyForLaunch(
+        context: Context,
+        requiredJavaMajor: Int,
+        preferredRendererId: String,
+        onStatus: (String) -> Unit = {}
+    ): PreparedLaunchRuntime = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val nativeLibDir = appContext.applicationInfo.nativeLibraryDir
+        val jreSpec = catalog.firstOrNull { it.majorVersion == requiredJavaMajor }
+            ?: catalog.first { it.majorVersion == 21 }
+        val jreDestDir = File(runtimeRoot, jreSpec.targetDirName)
+
+        if (!isValidJreHome(jreDestDir) && isBundledInApk(appContext, jreSpec, nativeLibDir)) {
+            onStatus("Extracting bundled OpenJDK $requiredJavaMajor runtime (first launch only)...")
+            extractBundledJre(appContext, requiredJavaMajor, jreDestDir)
+        } else if (isBundledInApk(appContext, jreSpec, nativeLibDir)) {
+            // Re-extract only if APK bundled component version changed
+            val assetDir = "components/${jreAssetDirForMajor(requiredJavaMajor)}"
+            val bundledVersion = readAssetTextOrNull(appContext, "$assetDir/version")?.trim().orEmpty()
+            val stampFile = File(jreDestDir, ".chira_version")
+            val stampedVersion = if (stampFile.exists()) stampFile.readText().trim() else ""
+            if (bundledVersion.isNotEmpty() && stampedVersion != bundledVersion) {
+                onStatus("Updating OpenJDK $requiredJavaMajor runtime...")
+                extractBundledJre(appContext, requiredJavaMajor, jreDestDir)
+            }
+        }
+
+        // Extract auxiliary PojavLauncher Java bridge components if bundled in assets/components/
+        listOf("lwjgl3", "caciocavallo", "caciocavallo17", "security", "arc_dns_injector").forEach { comp ->
+            extractBundledDirectoryIfChanged(appContext, "components/$comp", File(runtimeRoot, comp))
+        }
+
+        ensureResolvConf(appContext)
+
+        if (!isValidJreHome(jreDestDir)) {
+            throw IllegalStateException(
+                "OpenJDK $requiredJavaMajor is not installed or bundled. " +
+                    "Rebuild via GitHub Actions or install OpenJDK $requiredJavaMajor in Runtimes."
+            )
+        }
+
+        val mobileGluesFile = File(runtimeRoot, "renderers/mobileglues/libmobileglues.so")
+        val hasGl4es = File(nativeLibDir, "libgl4es_114.so").exists() ||
+            File(runtimeRoot, "renderers/gl4es/libgl4es_114.so").exists()
+        val hasLtw = File(nativeLibDir, "libltw.so").exists() ||
+            File(runtimeRoot, "renderers/ltw/libltw.so").exists()
+
+        val resolvedRenderer = when {
+            preferredRendererId == "mobileglues" && mobileGluesFile.exists() ->
+                Triple("mobileglues", "libmobileglues.so", mobileGluesFile.parentFile?.absolutePath)
+            preferredRendererId == "ltw" && hasLtw -> {
+                val custom = File(runtimeRoot, "renderers/ltw/libltw.so")
+                Triple("ltw", "libltw.so", if (custom.exists()) custom.parent else null)
+            }
+            hasGl4es -> {
+                val custom = File(runtimeRoot, "renderers/gl4es/libgl4es_114.so")
+                Triple("gl4es", "libgl4es_114.so", if (custom.exists()) custom.parent else null)
+            }
+            hasLtw -> Triple("ltw", "libltw.so", null)
+            else -> Triple("gl4es", "libgl4es_114.so", null)
+        }
+
+        PreparedLaunchRuntime(
+            javaHome = jreDestDir,
+            rendererId = resolvedRenderer.first,
+            rendererLibName = resolvedRenderer.second,
+            extraRendererDir = resolvedRenderer.third
+        )
+    }
+
+    private fun extractBundledJre(context: Context, majorVersion: Int, destDir: File) {
+        val assetDir = "components/${jreAssetDirForMajor(majorVersion)}"
+        val entries = context.assets.list(assetDir)?.toSet()
+            ?: throw IllegalStateException("Bundled runtime $assetDir not found in APK assets.")
+
+        val tmpExtract = File(runtimeRoot, ".tmp_extract_${destDir.name}").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        try {
+            if ("universal.tar.xz" in entries) {
+                context.assets.open("$assetDir/universal.tar.xz").use { raw ->
+                    extractXzTarStream(raw, tmpExtract)
+                }
+            }
+            val arch = pickTarballArch(Build.SUPPORTED_ABIS.toList())
+            val binName = when {
+                "bin-$arch.tar.xz" in entries -> "bin-$arch.tar.xz"
+                "bin-arm64.tar.xz" in entries -> "bin-arm64.tar.xz"
+                else -> entries.firstOrNull { it.startsWith("bin-") && it.endsWith(".tar.xz") }
+            }
+            if (binName != null) {
+                context.assets.open("$assetDir/$binName").use { raw ->
+                    extractXzTarStream(raw, tmpExtract)
+                }
+            }
+            // Fallback for single tarball/zip if upstream format differs
+            if (!isValidJreHome(tmpExtract)) {
+                entries.filter { it.endsWith(".tar.xz") && it != "universal.tar.xz" && it != binName }
+                    .forEach { extra ->
+                        context.assets.open("$assetDir/$extra").use { raw ->
+                            extractXzTarStream(raw, tmpExtract)
+                        }
+                    }
+            }
+
+            if (!isValidJreHome(tmpExtract)) {
+                throw IllegalStateException("Extracted bundled runtime $assetDir did not contain libjvm.so")
+            }
+
+            File(tmpExtract, "bin").listFiles()?.forEach { it.setExecutable(true) }
+            val jsp = findFileNamed(tmpExtract, "jspawnhelper")
+            jsp?.setExecutable(true)
+
+            val versionTag = readAssetTextOrNull(context, "$assetDir/version")?.trim() ?: "bundled-1"
+            File(tmpExtract, ".chira_version").writeText(versionTag)
+
+            destDir.deleteRecursively()
+            if (!tmpExtract.renameTo(destDir)) {
+                tmpExtract.copyRecursively(destDir, overwrite = true)
+                tmpExtract.deleteRecursively()
+            }
+            File(destDir, "bin").listFiles()?.forEach { it.setExecutable(true) }
+            findFileNamed(destDir, "jspawnhelper")?.setExecutable(true)
+        } finally {
+            if (tmpExtract.exists()) tmpExtract.deleteRecursively()
+        }
+    }
+
+    private fun extractBundledDirectoryIfChanged(context: Context, assetSubpath: String, destDir: File) {
+        val entries = try {
+            context.assets.list(assetSubpath).orEmpty()
+        } catch (_: Exception) {
+            emptyArray()
+        }
+        if (entries.isEmpty()) return
+
+        val versionTag = readAssetTextOrNull(context, "$assetSubpath/version")?.trim() ?: "bundled-1"
+        val stampFile = File(destDir, ".chira_version")
+        if (destDir.isDirectory && stampFile.exists() && stampFile.readText().trim() == versionTag) {
+            return
+        }
+
+        destDir.deleteRecursively()
+        destDir.mkdirs()
+        copyAssetTree(context, assetSubpath, destDir)
+        stampFile.writeText(versionTag)
+    }
+
+    private fun copyAssetTree(context: Context, assetPath: String, destDir: File) {
+        val children = context.assets.list(assetPath).orEmpty()
+        for (name in children) {
+            val childAsset = "$assetPath/$name"
+            val subChildren = context.assets.list(childAsset).orEmpty()
+            val out = safeResolve(destDir, name)
+            if (subChildren.isNotEmpty()) {
+                out.mkdirs()
+                copyAssetTree(context, childAsset, out)
+            } else if (name.endsWith(".tar.xz")) {
+                context.assets.open(childAsset).use { raw ->
+                    extractXzTarStream(raw, destDir)
+                }
+            } else {
+                out.parentFile?.mkdirs()
+                context.assets.open(childAsset).use { input ->
+                    FileOutputStream(out).use { fos -> input.copyTo(fos) }
+                }
+            }
+        }
+    }
+
+    private fun ensureResolvConf(context: Context) {
+        val out = File(runtimeRoot, "resolv.conf")
+        if (out.exists() && out.length() > 0L) return
+        val bundled = try {
+            context.assets.open("resolv.conf").use { it.readBytes() }
+        } catch (_: Exception) {
+            null
+        }
+        out.parentFile?.mkdirs()
+        if (bundled != null && bundled.isNotEmpty()) {
+            out.writeBytes(bundled)
+        } else {
+            out.writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
+        }
+    }
+
+    private fun readAssetTextOrNull(context: Context, assetPath: String): String? = try {
+        context.assets.open(assetPath).bufferedReader().use { it.readText() }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun findFileNamed(root: File, name: String): File? {
+        val files = root.listFiles() ?: return null
+        for (f in files) {
+            if (f.isFile && f.name == name) return f
+            if (f.isDirectory) {
+                val found = findFileNamed(f, name)
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
+    private fun extractXzTarStream(raw: java.io.InputStream, destDir: File) {
+        BufferedInputStream(raw).use { bis ->
+            XZCompressorInputStream(bis).use { xzis ->
+                TarArchiveInputStream(xzis).use { tais ->
+                    extractTarToDir(tais, destDir)
+                }
+            }
+        }
     }
 
     fun cancelActiveTask() {
@@ -237,8 +538,8 @@ class RuntimeManager(
             _installState.value = RuntimeInstallUiState(
                 activeComponentId = spec.id,
                 active = false,
-                statusText = "Use Import File for ${spec.label}.",
-                error = "No direct upstream package URL for ${spec.label}."
+                statusText = "${spec.label} is built into ChiraLaunch.apk or requires Import File.",
+                error = null
             )
             return
         }
@@ -422,7 +723,6 @@ class RuntimeManager(
         }
 
         if (spec.relativeBinaryPath.endsWith(".so")) {
-            // APK or ZIP containing lib/arm64-v8a/*.so
             val expectedSoName = File(spec.relativeBinaryPath).name
             destDir.mkdirs()
             var extractedExpected = false
@@ -451,7 +751,6 @@ class RuntimeManager(
             return
         }
 
-        // JRE tarball (.tar.xz / .tar.gz) or .zip
         destDir.deleteRecursively()
         destDir.mkdirs()
 
@@ -518,10 +817,6 @@ class RuntimeManager(
         }
     }
 
-    /**
-     * Handles tarballs/zips that wrap files in a single top-level folder (e.g. `jdk-21.0.2/bin/java`)
-     * by promoting contents so `destDir/bin/java` exists at the expected path.
-     */
     private fun normalizeExtractedJreLayout(destDir: File, spec: RuntimeComponentSpec) {
         val expected = File(runtimeRoot, spec.relativeBinaryPath)
         if (!expected.exists()) {
@@ -538,7 +833,7 @@ class RuntimeManager(
                 nestedRoot.deleteRecursively()
             }
         }
-        if (!expected.exists()) {
+        if (!expected.exists() && !isValidJreHome(destDir)) {
             destDir.deleteRecursively()
             throw IllegalStateException("Package did not contain expected binary (${spec.relativeBinaryPath}).")
         }

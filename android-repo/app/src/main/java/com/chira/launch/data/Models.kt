@@ -45,7 +45,7 @@ data class LauncherSettings(
     val darkTheme: Boolean = true,
     val defaultRamMb: Int = 2048,
     val downloadThreads: Int = 12,
-    val renderer: String = "mobileglues",
+    val renderer: String = "gl4es",
     val azureClientIdOverride: String = "",
     val curseForgeApiKeyOverride: String = "",
     val autoHideControlsOnHardwareInput: Boolean = true,

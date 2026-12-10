@@ -6,14 +6,15 @@ An open-source Android launcher for Minecraft: Java Edition built with Kotlin, J
 
 ## Architecture & Runtime Strategy
 
-Android does not ship a desktop JVM, desktop OpenGL, or GLFW. ChiraLaunch uses **Strategy (b)**: a clean-room Kotlin launcher that verifies and loads external prebuilt Android/bionic runtime components inside app-private storage (`filesDir/runtimes/`) with SHA-256 pinning:
+Android does not ship a desktop JVM, desktop OpenGL, or GLFW. At APK build time (in GitHub Actions), ChiraLaunch automatically bundles **OpenJDK 8 / 17 / 21**, **GL4ES** (`libgl4es_114.so`), **LTW** (`libltw.so`), **LWJGL3**, **Caciocavallo**, and the **PojavLauncher JNI surface/input bridge** (`libpojavexec.so`, LGPL-3.0) directly inside `ChiraLaunch.apk`. On first Play, the required OpenJDK & support jars auto-extract into `filesDir/runtimes/` and launch inside a dedicated `:game` process (`GameSurfaceActivity`).
 
 1. **OpenJDK 8 / 17 / 21 (bionic arm64-v8a)** — GPL-2.0 with Classpath Exception (`PojavLauncherTeam/android-openjdk-build-multiarch`)
-2. **GL4ES** (legacy OpenGL 2.1/3.x) — MIT License (`PojavLauncherTeam/gl4es`)
-3. **MobileGlues** (modern OpenGL 4.0+) — LGPL-2.1 License (`MobileGL-Dev/MobileGlues`)
-4. **Android GLFW Surface & Input Bridge** — LGPL-3.0 License (`PojavLauncherTeam/PojavLauncher`)
+2. **GL4ES** (OpenGL 2.1/3.x, default built-in) — MIT License (`PojavLauncherTeam/gl4es`)
+3. **LTW** (OpenGL ES 3.x, built-in) — LGPL-3.0 (`PojavLauncherTeam/PojavLauncher`)
+4. **MobileGlues** (optional downloadable OpenGL 4.0+) — LGPL-2.1 (`MobileGL-Dev/MobileGlues`)
+5. **Android GLFW Surface & Input Bridge** — LGPL-3.0 (`PojavLauncherTeam/PojavLauncher`)
 
-If any required binary is missing, ChiraLaunch **explicitly blocks launch** with a clear remediation message instead of failing silently.
+See `THIRD_PARTY.md` for full open-source attributions.
 
 ## Building an APK from a Phone (No PC Required)
 
@@ -21,7 +22,7 @@ If any required binary is missing, ChiraLaunch **explicitly blocks launch** with
 2. Create a new repository on [github.com](https://github.com/new) named `ChiraLaunch` (branch `main`).
 3. Upload all files preserving folder structure (including `.github/workflows/build.yml`).
 4. Open the **Actions** tab, select **Build ChiraLaunch APK**, and tap **Run workflow**.
-5. Wait ~3–5 minutes for `testDebugUnitTest` and `assembleDebug` to pass.
+5. Wait ~4–6 minutes for `testDebugUnitTest`, Pojav runtime bundling, and `assembleDebug` to pass.
 6. Scroll to **Artifacts** and download **ChiraLaunch-apk** (`ChiraLaunch.apk`), or install OTA updates from the in-app **Updates** tab.
 7. Extract and install `ChiraLaunch.apk` on Android 8.0+ (arm64-v8a).
 
@@ -68,10 +69,9 @@ Control profiles are stored as versioned JSON (`schemaVersion: 1`) under `getExt
 | Offline mode UUID v3 & full Microsoft device-code login | DONE | Encrypted refresh tokens + silent refresh before launch |
 | Command builder, rules evaluator, `inheritsFrom` + Fabric/Quilt | DONE | One-tap Fabric/Quilt install per instance + unit tests |
 | Modrinth API v2 search & one-tap SHA-512 mod install | DONE | Installs directly into selected instance's `mods/` folder |
-| In-app Runtimes downloader & local importer (`.tar.xz`/`.apk`/`.so`) | DONE | Verified SHA-256 OpenJDK 8/17 + MobileGlues + custom package import |
-| NDK-compiled JNI Surface Bridge (`libpojavexec.so` `ANativeWindow`) | PARTIAL | Readiness & preflight command verified; Android 10+ requires NDK JNI `.so` bundled in `jniLibs` to spawn the 3D GL window |
+| Bundled OpenJDK 8/17/21 + GL4ES/LTW + `GameSurfaceActivity` (`:game`) | DONE | Auto-extracted on first Play with zero manual runtime downloads required |
 | Forge / NeoForge headless installer processor runner | NOT DONE | Planned for Milestone 7b |
-| Gamepad & hardware pointer capture activity integration | NOT DONE | Planned for Milestone 9c |
+| Gamepad & hardware pointer capture refinements | NOT DONE | Planned for Milestone 9c |
 
 ## Troubleshooting
 

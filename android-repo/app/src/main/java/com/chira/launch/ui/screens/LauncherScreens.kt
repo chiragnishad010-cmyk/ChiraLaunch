@@ -54,6 +54,7 @@ import com.chira.launch.auth.TokenRedactor
 import com.chira.launch.data.AccountEntity
 import com.chira.launch.data.InstanceEntity
 import com.chira.launch.data.LauncherSettings
+import com.chira.launch.game.GameSurfaceActivity
 import com.chira.launch.game.LaunchCommandBuilder
 import com.chira.launch.game.LaunchContext
 import com.chira.launch.net.ChiraJson
@@ -266,23 +267,74 @@ fun HomeScreen(
                                     onLog("[INFO] Built launch command: ${cmd.joinToString(" ")}")
 
                                     val nativeLibDir = context.applicationInfo.nativeLibraryDir
-                                    when (val readiness = app.runtimeManager.checkReadiness(requiredJava, effectiveRenderer, nativeLibDir)) {
+                                    when (val readiness = app.runtimeManager.checkReadiness(requiredJava, effectiveRenderer, nativeLibDir, context)) {
                                         is LaunchReadiness.MissingComponents -> {
                                             missingRuntimePrompt = true
                                             launchMessage = readiness.guidance
                                             onLog("[WARN] Launch blocked: ${readiness.guidance}")
                                         }
                                         LaunchReadiness.Ready -> {
+                                            val prepared = app.runtimeManager.ensureReadyForLaunch(
+                                                context = context,
+                                                requiredJavaMajor = requiredJava,
+                                                preferredRendererId = effectiveRenderer,
+                                                onStatus = { status ->
+                                                    launchMessage = status
+                                                    onLog("[INFO] $status")
+                                                }
+                                            )
                                             if (!app.runtimeManager.hasNativeJniBridgeInApk(nativeLibDir)) {
                                                 missingRuntimePrompt = true
-                                                launchMessage = "All game files (${cpFiles.size} JARs) and runtime packages are verified, " +
-                                                    "but this APK does not embed an NDK-compiled JNI bridge (libpojavexec.so in jniLibs/arm64-v8a). " +
-                                                    "Android 10+ SELinux blocks spawning bin/java as a subprocess from filesDir; " +
-                                                    "in-process JNI dlopen is required to open the Minecraft GL window."
-                                                onLog("[WARN] Runtime files verified, awaiting NDK JNI Surface Bridge in nativeLibraryDir ($nativeLibDir).")
+                                                launchMessage = "All game files (${cpFiles.size} JARs) and OpenJDK ${requiredJava} are ready, " +
+                                                    "but libpojavexec.so is missing from nativeLibraryDir. Rebuild via GitHub Actions to auto-bundle PojavLauncher libraries."
+                                                onLog("[WARN] Missing libpojavexec.so in nativeLibraryDir ($nativeLibDir).")
                                             } else {
-                                                launchMessage = "All files, runtimes, and native JNI bridge verified. Launch command logged to Console."
-                                                onLog("[INFO] All native runtime components verified for launch.")
+                                                val splitCmd = LaunchCommandBuilder.buildSplitCommand(
+                                                    version = versionMeta,
+                                                    ctx = LaunchContext(
+                                                        authPlayerName = activeAccount.username,
+                                                        versionName = activeVersionId,
+                                                        gameDirectory = gameDir.absolutePath,
+                                                        assetsRoot = File(app.chiraRootDir, "assets").absolutePath,
+                                                        assetsIndexName = versionMeta.assetIndex?.id ?: versionMeta.assets ?: activeVersionId,
+                                                        authUuid = activeAccount.uuid,
+                                                        authAccessToken = accessToken,
+                                                        userType = userType,
+                                                        versionType = versionMeta.type,
+                                                        nativesDirectory = nativesDir.absolutePath,
+                                                        classpath = cpFiles.joinToString(":") { it.absolutePath },
+                                                        ramMb = effectiveRamMb,
+                                                        customJvmArgs = selectedInstance.jvmArgs.split(Regex("\\s+")).filter { it.isNotBlank() }
+                                                    )
+                                                )
+                                                val profileFile = File(app.chiraRootDir, "controls/${selectedInstance.controlProfileId}.json")
+                                                val profileJson = if (profileFile.exists()) profileFile.readText() else null
+
+                                                app.database.instanceDao().upsert(
+                                                    selectedInstance.copy(lastPlayedEpochMs = System.currentTimeMillis())
+                                                )
+
+                                                launchMessage = null
+                                                onLog("[INFO] Launching Minecraft $activeVersionId (Java $requiredJava, renderer=${prepared.rendererId}, ${cpFiles.size} JARs)...")
+                                                context.startActivity(
+                                                    GameSurfaceActivity.createIntent(
+                                                        context = context,
+                                                        mcVersion = activeVersionId,
+                                                        javaHome = prepared.javaHome.absolutePath,
+                                                        javaMajor = requiredJava,
+                                                        rendererId = prepared.rendererId,
+                                                        rendererLib = prepared.rendererLibName,
+                                                        extraRendererDir = prepared.extraRendererDir,
+                                                        gameDir = gameDir.absolutePath,
+                                                        nativesDir = nativesDir.absolutePath,
+                                                        classpath = cpFiles.joinToString(":") { it.absolutePath },
+                                                        mainClass = splitCmd.mainClass,
+                                                        ramMb = effectiveRamMb,
+                                                        jvmArgs = ArrayList(splitCmd.jvmArgs),
+                                                        gameArgs = ArrayList(splitCmd.gameArgs),
+                                                        controlProfileJson = profileJson
+                                                    )
+                                                )
                                             }
                                         }
                                     }
@@ -1110,8 +1162,15 @@ fun RuntimesScreen(
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(app.runtimeManager.catalog, key = { "${it.id}-$refreshTick" }) { spec ->
-                val installedFile = app.runtimeManager.resolveBinaryFile(spec, nativeLibDir)
-                val isInstalled = installedFile != null
+                val extractedFile = app.runtimeManager.resolveBinaryFile(spec, nativeLibDir)
+                val bundledInApk = app.runtimeManager.isBundledInApk(context, spec, nativeLibDir)
+                val isReady = extractedFile != null || bundledInApk
+                val statusLabel = when {
+                    bundledInApk && extractedFile != null -> "Bundled & Ready"
+                    bundledInApk -> "Bundled in APK (auto-extracts on Play)"
+                    extractedFile != null -> "Installed"
+                    else -> "Missing"
+                }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -1119,10 +1178,10 @@ fun RuntimesScreen(
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(spec.label, style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "${if (isInstalled) "Installed" else "Missing"} · ${spec.license} · ${spec.relativeBinaryPath}",
+                            text = "$statusLabel · ${spec.license} · ${spec.relativeBinaryPath}",
                             fontFamily = FontFamily.Monospace,
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (isInstalled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (isReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (spec.downloadUrl != null) {
@@ -1132,7 +1191,7 @@ fun RuntimesScreen(
                                         app.runtimeManager.startDownloadComponent(app.appScope, spec, onLog)
                                     }
                                 ) {
-                                    Text(if (isInstalled) "Reinstall" else "Download", maxLines = 1, softWrap = false)
+                                    Text(if (extractedFile != null) "Reinstall" else "Download", maxLines = 1, softWrap = false)
                                 }
                             }
                             OutlinedButton(
@@ -1144,7 +1203,7 @@ fun RuntimesScreen(
                             ) {
                                 Text("Import File", maxLines = 1, softWrap = false)
                             }
-                            if (isInstalled) {
+                            if (extractedFile != null && !spec.relativeBinaryPath.endsWith(".so")) {
                                 OutlinedButton(
                                     enabled = !uiState.active,
                                     onClick = {
@@ -1455,7 +1514,7 @@ fun SettingsScreen(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("OpenGL translation renderer", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("mobileglues", "gl4es").forEach { id ->
+                listOf("gl4es", "ltw", "mobileglues").forEach { id ->
                     if (renderer == id) Button(onClick = { onRendererChange(id) }) { Text(id, maxLines = 1, softWrap = false) }
                     else OutlinedButton(onClick = { onRendererChange(id) }) { Text(id, maxLines = 1, softWrap = false) }
                 }
