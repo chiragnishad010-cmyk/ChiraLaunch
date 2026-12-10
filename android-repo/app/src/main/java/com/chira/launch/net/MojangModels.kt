@@ -140,3 +140,29 @@ data class ModrinthProjectHit(
     val categories: List<String> = emptyList(),
     val versions: List<String> = emptyList()
 )
+
+@Serializable
+data class ModrinthVersion(
+    val id: String,
+    @SerialName("project_id") val projectId: String = "",
+    val name: String = "",
+    @SerialName("version_number") val versionNumber: String = "",
+    @SerialName("game_versions") val gameVersions: List<String> = emptyList(),
+    val loaders: List<String> = emptyList(),
+    val files: List<ModrinthFile> = emptyList()
+)
+
+@Serializable
+data class ModrinthFile(
+    val hashes: ModrinthHashes = ModrinthHashes(),
+    val url: String,
+    val filename: String,
+    val primary: Boolean = false,
+    val size: Long = 0L
+)
+
+@Serializable
+data class ModrinthHashes(
+    val sha512: String = "",
+    val sha1: String = ""
+)

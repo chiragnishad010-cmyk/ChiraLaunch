@@ -118,7 +118,7 @@ android {
 
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "/META-INF/{AL2.0,LGPL2.1,LICENSE*,NOTICE*,DEPENDENCIES}"
         }
     }
 }
@@ -143,6 +143,8 @@ dependencies {
     ksp(libs.androidx.room.compiler)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.security.crypto)
+    implementation(libs.commons.compress)
+    implementation(libs.tukaani.xz)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

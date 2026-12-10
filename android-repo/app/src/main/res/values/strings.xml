@@ -11,6 +11,7 @@
     <string name="nav_console">Console</string>
     <string name="nav_settings">Settings</string>
     <string name="nav_updates">Updates</string>
+    <string name="nav_runtimes">Runtimes</string>
     <string name="action_play">Play</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_install">Install</string>

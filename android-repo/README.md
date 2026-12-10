@@ -22,16 +22,16 @@ If any required binary is missing, ChiraLaunch **explicitly blocks launch** with
 3. Upload all files preserving folder structure (including `.github/workflows/build.yml`).
 4. Open the **Actions** tab, select **Build ChiraLaunch APK**, and tap **Run workflow**.
 5. Wait ~3–5 minutes for `testDebugUnitTest` and `assembleDebug` to pass.
-6. Scroll to **Artifacts** and download **ChiraLaunch-debug-apk** (`app-debug.apk`).
-7. Extract and install `app-debug.apk` on Android 8.0+ (arm64-v8a).
+6. Scroll to **Artifacts** and download **ChiraLaunch-apk** (`ChiraLaunch.apk`), or install OTA updates from the in-app **Updates** tab.
+7. Extract and install `ChiraLaunch.apk` on Android 8.0+ (arm64-v8a).
 
-*Note: No `gradle-wrapper.jar` is needed because the workflow pins Gradle 8.9 via `gradle/actions/setup-gradle@v4`.*
+*Note: No `gradle-wrapper.jar` is needed because the workflow pins Gradle 8.9 via `gradle/actions/setup-gradle@v6`.*
 
 ## Optional Repository Secrets
 
 Go to **Settings → Secrets and variables → Actions** to configure (the debug build still succeeds if all are omitted):
 
-- `AZURE_CLIENT_ID` — Your Azure public-client App Registration ID (personal accounts enabled, device-code flow enabled, approved for Minecraft Services API).
+- `AZURE_CLIENT_ID` — Your Azure public-client App Registration ID (personal accounts enabled, device-code flow enabled, approved for Minecraft Services API). Can also be overridden directly in Settings.
 - `CURSEFORGE_API_KEY` — Optional CurseForge Core API key.
 - `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` — Required only for signed release builds triggered by `v*` tags.
 
@@ -61,17 +61,15 @@ Control profiles are stored as versioned JSON (`schemaVersion: 1`) under `getExt
 
 | Feature | Status | Notes |
 | --- | --- | --- |
-| Gradle Kotlin DSL + Material 3 Compose skeleton | DONE | Verified structure; run GitHub Actions to compile APK |
-| GitHub Actions CI (`build.yml`) with debug/release + tags | DONE | Pinned Gradle 8.9, JDK 17 Temurin |
-| Mojang `version_manifest_v2.json` live fetch & filters | DONE | Releases, Snapshots, Beta, Alpha + search |
-| Parallel downloader (`.part` resume, retry x3, HTTP 429, SHA-1) | DONE | Needs asset-index orchestration UI wire-up |
-| Offline mode UUID v3 (`OfflinePlayer:<name>`) | DONE | Singleplayer / offline-mode servers only; unit tested |
-| Microsoft device-code OAuth + XBL + XSTS + entitlements | DONE | Requires developer's approved `AZURE_CLIENT_ID` |
-| Token encryption (`EncryptedSharedPreferences`) & log redaction | DONE | Unit tested redactor |
-| Command builder, rules evaluator, Maven path, `inheritsFrom` merge | DONE | Unit tested |
-| Modrinth API v2 search | DONE | Dependency graph & `.mrpack` zip extractor next |
-| `ControlsOverlayView` + `InputBridge` + JSON schema | DONE | Full in-app Compose drag editor next (available now in ChiraLaunch Web Studio) |
-| Native bionic OpenJDK + GL4ES/MobileGlues binary downloader | PARTIAL | SHA-256 pinning & readiness checks in place; release tarballs not bundled |
+| Gradle Kotlin DSL + Material 3 Compose + DataStore settings | DONE | Verified structure; run GitHub Actions to compile `ChiraLaunch.apk` |
+| GitHub Actions CI (`build.yml`) + public OTA `Updates` tab | DONE | Rolling `latest` pre-release publishes `ChiraLaunch.apk` + `update-manifest.json` |
+| Mojang `version_manifest_v2.json` + legacy natives/virtual assets | DONE | Extracts `extract.exclude` natives & materializes `<1.13` virtual assets |
+| Parallel downloader (`.part` resume, retry x3, HTTP 429, SHA-1, FGS) | DONE | Background app-scope queue with cancel & MB progress |
+| Offline mode UUID v3 & full Microsoft device-code login | DONE | Encrypted refresh tokens + silent refresh before launch |
+| Command builder, rules evaluator, `inheritsFrom` + Fabric/Quilt | DONE | One-tap Fabric/Quilt install per instance + unit tests |
+| Modrinth API v2 search & one-tap SHA-512 mod install | DONE | Installs directly into selected instance's `mods/` folder |
+| In-app Runtimes downloader & local importer (`.tar.xz`/`.apk`/`.so`) | DONE | Verified SHA-256 OpenJDK 8/17 + MobileGlues + custom package import |
+| NDK-compiled JNI Surface Bridge (`libpojavexec.so` `ANativeWindow`) | PARTIAL | Readiness & preflight command verified; Android 10+ requires NDK JNI `.so` bundled in `jniLibs` to spawn the 3D GL window |
 | Forge / NeoForge headless installer processor runner | NOT DONE | Planned for Milestone 7b |
 | Gamepad & hardware pointer capture activity integration | NOT DONE | Planned for Milestone 9c |
 

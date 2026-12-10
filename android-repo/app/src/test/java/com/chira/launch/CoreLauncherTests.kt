@@ -16,6 +16,8 @@ import com.chira.launch.render.ControlProfileSerializer
 import com.chira.launch.render.ControlsMath
 import com.chira.launch.render.GlfwKeys
 import com.chira.launch.render.InputBridge
+import com.chira.launch.runtime.LaunchReadiness
+import com.chira.launch.runtime.RuntimeManager
 import com.chira.launch.update.GitHubUpdater
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -229,5 +231,32 @@ class CoreLauncherTests {
 
         val archRules = listOf(RuleEntry(action = "allow", os = OsRule(name = "linux", arch = "aarch64")))
         assertTrue(LaunchCommandBuilder.matchesRules(archRules, RuleEnvironment(osName = "linux", arch = "arm64")))
+    }
+
+    @Test
+    fun runtimeInferenceAndReadinessChecks() {
+        assertEquals(8, RuntimeManager.inferRequiredJavaMajor("1.8"))
+        assertEquals(8, RuntimeManager.inferRequiredJavaMajor("1.16.5"))
+        assertEquals(17, RuntimeManager.inferRequiredJavaMajor("1.19.4"))
+        assertEquals(17, RuntimeManager.inferRequiredJavaMajor("1.20.4"))
+        assertEquals(21, RuntimeManager.inferRequiredJavaMajor("1.20.5"))
+        assertEquals(21, RuntimeManager.inferRequiredJavaMajor("1.21.4"))
+        assertEquals(21, RuntimeManager.inferRequiredJavaMajor("24w14a"))
+
+        val tmpDir = File.createTempFile("chira_rt_test", "").apply {
+            delete()
+            mkdirs()
+        }
+        try {
+            val rm = RuntimeManager(tmpDir)
+            val missing = rm.checkReadiness(requiredJavaMajor = 8, rendererId = "gl4es")
+            assertTrue(missing is LaunchReadiness.MissingComponents)
+            val missingIds = (missing as LaunchReadiness.MissingComponents).missing.map { it.id }
+            assertTrue("jre-8-arm64" in missingIds)
+            assertTrue("gl4es-arm64" in missingIds)
+            assertTrue("glfw-bridge-arm64" in missingIds)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
     }
 }

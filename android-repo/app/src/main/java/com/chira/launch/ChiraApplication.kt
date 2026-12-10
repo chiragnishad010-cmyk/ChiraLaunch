@@ -7,7 +7,9 @@ import android.os.Build
 import androidx.room.Room
 import com.chira.launch.auth.MicrosoftAuthClient
 import com.chira.launch.auth.SecureTokenStore
+import com.chira.launch.auth.TokenRedactor
 import com.chira.launch.data.ChiraDatabase
+import com.chira.launch.data.SettingsRepository
 import com.chira.launch.install.VersionInstaller
 import com.chira.launch.mods.ModrinthClient
 import com.chira.launch.runtime.RuntimeManager
@@ -15,6 +17,10 @@ import com.chira.launch.update.GitHubUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.io.File
@@ -24,6 +30,7 @@ class ChiraApplication : Application() {
 
     companion object {
         const val DOWNLOAD_CHANNEL_ID = "chira_downloads"
+        private const val MAX_LOG_LINES = 500
     }
 
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -33,6 +40,8 @@ class ChiraApplication : Application() {
     lateinit var httpClient: OkHttpClient
         private set
     lateinit var database: ChiraDatabase
+        private set
+    lateinit var settingsRepository: SettingsRepository
         private set
     lateinit var tokenStore: SecureTokenStore
         private set
@@ -46,6 +55,9 @@ class ChiraApplication : Application() {
         private set
     lateinit var versionInstaller: VersionInstaller
         private set
+
+    private val _logs = MutableStateFlow<List<String>>(emptyList())
+    val logs: StateFlow<List<String>> = _logs.asStateFlow()
 
     override fun onCreate() {
         super.onCreate()
@@ -61,9 +73,6 @@ class ChiraApplication : Application() {
             File(this, "controls").mkdirs()
         }
 
-        val runtimeDir = File(filesDir, "runtimes").apply { mkdirs() }
-        runtimeManager = RuntimeManager(runtimeDir)
-
         val okDispatcher = Dispatcher().apply {
             maxRequests = 64
             maxRequestsPerHost = 16
@@ -76,19 +85,41 @@ class ChiraApplication : Application() {
             .retryOnConnectionFailure(true)
             .build()
 
+        val runtimeDir = File(filesDir, "runtimes").apply { mkdirs() }
+        runtimeManager = RuntimeManager(runtimeDir, httpClient)
+
         database = Room.databaseBuilder(
             applicationContext,
             ChiraDatabase::class.java,
             "chira_launch.db"
         ).fallbackToDestructiveMigration().build()
 
+        settingsRepository = SettingsRepository(applicationContext)
         tokenStore = SecureTokenStore(applicationContext)
         microsoftAuth = MicrosoftAuthClient(httpClient)
         modrinthClient = ModrinthClient(httpClient)
         gitHubUpdater = GitHubUpdater(httpClient)
-        versionInstaller = VersionInstaller(httpClient)
+        versionInstaller = VersionInstaller(httpClient, applicationContext)
+
+        log("[INFO] ChiraLaunch initialized at ${chiraRootDir.absolutePath}")
+        log("[INFO] Runtime strategy (b): external bionic OpenJDK + GL translator verified by SHA-256.")
 
         createNotificationChannels()
+    }
+
+    fun log(line: String) {
+        val masked = TokenRedactor.mask(line)
+        _logs.update { current ->
+            if (current.size >= MAX_LOG_LINES) {
+                current.drop(current.size - MAX_LOG_LINES + 1) + masked
+            } else {
+                current + masked
+            }
+        }
+    }
+
+    fun clearLogs() {
+        _logs.value = emptyList()
     }
 
     private fun createNotificationChannels() {

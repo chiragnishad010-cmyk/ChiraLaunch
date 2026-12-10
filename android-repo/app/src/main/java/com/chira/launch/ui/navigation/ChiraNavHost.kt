@@ -8,6 +8,7 @@ import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.Gamepad
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SystemUpdate
@@ -24,12 +25,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -37,8 +35,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.chira.launch.BuildConfig
 import com.chira.launch.ChiraApplication
+import com.chira.launch.data.LauncherSettings
 import com.chira.launch.ui.screens.AccountsScreen
 import com.chira.launch.ui.screens.ConsoleScreen
 import com.chira.launch.ui.screens.ControlsPreviewScreen
@@ -46,6 +44,7 @@ import com.chira.launch.ui.screens.DownloadsScreen
 import com.chira.launch.ui.screens.HomeScreen
 import com.chira.launch.ui.screens.InstancesScreen
 import com.chira.launch.ui.screens.ModsScreen
+import com.chira.launch.ui.screens.RuntimesScreen
 import com.chira.launch.ui.screens.SettingsScreen
 import com.chira.launch.ui.screens.UpdatesScreen
 import com.chira.launch.ui.screens.VersionsScreen
@@ -58,6 +57,7 @@ enum class ChiraRoute(val route: String, val label: String, val icon: ImageVecto
     MODS("mods", "Mods", Icons.Outlined.Extension),
     CONTROLS("controls", "Controls", Icons.Outlined.Gamepad),
     ACCOUNTS("accounts", "Accounts", Icons.Outlined.Person),
+    RUNTIMES("runtimes", "Runtimes", Icons.Outlined.Memory),
     DOWNLOADS("downloads", "Downloads", Icons.Outlined.CloudDownload),
     CONSOLE("console", "Console", Icons.Outlined.Terminal),
     UPDATES("updates", "Updates", Icons.Outlined.SystemUpdate),
@@ -68,7 +68,7 @@ enum class ChiraRoute(val route: String, val label: String, val icon: ImageVecto
 @Composable
 fun ChiraNavHost(
     app: ChiraApplication,
-    darkTheme: Boolean,
+    settings: LauncherSettings,
     onToggleTheme: (Boolean) -> Unit
 ) {
     val navController = rememberNavController()
@@ -77,18 +77,15 @@ fun ChiraNavHost(
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: ChiraRoute.HOME.route
     val activeItem = ChiraRoute.entries.firstOrNull { it.route == currentRoute } ?: ChiraRoute.HOME
+    val logs by app.logs.collectAsState()
 
-    val logs = remember {
-        mutableStateListOf(
-            "[INFO] ChiraLaunch initialized at ${app.chiraRootDir.absolutePath}",
-            "[INFO] Runtime strategy (b): external bionic OpenJDK + GL translator pinned by SHA-256."
-        )
+    fun navigateTo(route: String) {
+        navController.navigate(route) {
+            popUpTo(ChiraRoute.HOME.route) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
     }
-    var selectedRenderer by remember { mutableStateOf("mobileglues") }
-    var defaultRamMb by remember { mutableStateOf(2048) }
-    var downloadThreads by remember { mutableStateOf(12) }
-    var githubRepo by remember { mutableStateOf(BuildConfig.GITHUB_REPO) }
-    var githubBranch by remember { mutableStateOf(BuildConfig.GITHUB_BRANCH) }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -105,11 +102,7 @@ fun ChiraNavHost(
                         selected = currentRoute == dest.route,
                         onClick = {
                             scope.launch { drawerState.close() }
-                            navController.navigate(dest.route) {
-                                popUpTo(ChiraRoute.HOME.route) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
+                            navigateTo(dest.route)
                         },
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
                     )
@@ -137,43 +130,98 @@ fun ChiraNavHost(
                 composable(ChiraRoute.HOME.route) {
                     HomeScreen(
                         app = app,
-                        renderer = selectedRenderer,
-                        ramMb = defaultRamMb,
-                        onLog = { logs.add(it) },
-                        onOpenConsole = { navController.navigate(ChiraRoute.CONSOLE.route) },
-                        onOpenUpdates = { navController.navigate(ChiraRoute.UPDATES.route) }
+                        settings = settings,
+                        onSelectInstance = { id ->
+                            app.appScope.launch { app.settingsRepository.setSelectedInstanceId(id) }
+                        },
+                        onLog = { app.log(it) },
+                        onOpenConsole = { navigateTo(ChiraRoute.CONSOLE.route) },
+                        onOpenUpdates = { navigateTo(ChiraRoute.UPDATES.route) },
+                        onOpenRuntimes = { navigateTo(ChiraRoute.RUNTIMES.route) },
+                        onOpenAccounts = { navigateTo(ChiraRoute.ACCOUNTS.route) }
                     )
                 }
-                composable(ChiraRoute.INSTANCES.route) { InstancesScreen(app = app) }
-                composable(ChiraRoute.VERSIONS.route) {
-                    VersionsScreen(app = app, downloadThreads = downloadThreads, onLog = { logs.add(it) })
+                composable(ChiraRoute.INSTANCES.route) {
+                    InstancesScreen(
+                        app = app,
+                        selectedInstanceId = settings.selectedInstanceId,
+                        downloadThreads = settings.downloadThreads,
+                        onSelectForHome = { id ->
+                            app.appScope.launch { app.settingsRepository.setSelectedInstanceId(id) }
+                            navigateTo(ChiraRoute.HOME.route)
+                        },
+                        onLog = { app.log(it) }
+                    )
                 }
-                composable(ChiraRoute.MODS.route) { ModsScreen(app = app) }
-                composable(ChiraRoute.CONTROLS.route) { ControlsPreviewScreen(onLog = { logs.add(it) }) }
-                composable(ChiraRoute.ACCOUNTS.route) { AccountsScreen(app = app, onLog = { logs.add(it) }) }
-                composable(ChiraRoute.DOWNLOADS.route) { DownloadsScreen(app = app) }
-                composable(ChiraRoute.CONSOLE.route) { ConsoleScreen(logs = logs, onClear = { logs.clear() }) }
+                composable(ChiraRoute.VERSIONS.route) {
+                    VersionsScreen(
+                        app = app,
+                        downloadThreads = settings.downloadThreads,
+                        onLog = { app.log(it) }
+                    )
+                }
+                composable(ChiraRoute.MODS.route) {
+                    ModsScreen(app = app, onLog = { app.log(it) })
+                }
+                composable(ChiraRoute.CONTROLS.route) {
+                    ControlsPreviewScreen(onLog = { app.log(it) })
+                }
+                composable(ChiraRoute.ACCOUNTS.route) {
+                    AccountsScreen(
+                        app = app,
+                        azureClientIdOverride = settings.azureClientIdOverride,
+                        onLog = { app.log(it) }
+                    )
+                }
+                composable(ChiraRoute.RUNTIMES.route) {
+                    RuntimesScreen(
+                        app = app,
+                        renderer = settings.renderer,
+                        onLog = { app.log(it) }
+                    )
+                }
+                composable(ChiraRoute.DOWNLOADS.route) {
+                    DownloadsScreen(app = app)
+                }
+                composable(ChiraRoute.CONSOLE.route) {
+                    ConsoleScreen(logs = logs, onClear = { app.clearLogs() })
+                }
                 composable(ChiraRoute.UPDATES.route) {
                     UpdatesScreen(
                         app = app,
-                        repoSlug = githubRepo,
-                        branch = githubBranch,
-                        onRepoChange = { githubRepo = it },
-                        onBranchChange = { githubBranch = it },
-                        onLog = { logs.add(it) }
+                        repoSlug = settings.githubRepo,
+                        branch = settings.githubBranch,
+                        onRepoChange = { repo ->
+                            app.appScope.launch { app.settingsRepository.setGitHubRepo(repo) }
+                        },
+                        onBranchChange = { br ->
+                            app.appScope.launch { app.settingsRepository.setGitHubBranch(br) }
+                        },
+                        onLog = { app.log(it) }
                     )
                 }
                 composable(ChiraRoute.SETTINGS.route) {
                     SettingsScreen(
-                        darkTheme = darkTheme,
+                        darkTheme = settings.darkTheme,
                         onToggleTheme = onToggleTheme,
-                        defaultRamMb = defaultRamMb,
-                        onRamChange = { defaultRamMb = it },
-                        downloadThreads = downloadThreads,
-                        onThreadsChange = { downloadThreads = it },
-                        renderer = selectedRenderer,
-                        onRendererChange = { selectedRenderer = it },
-                        onOpenUpdates = { navController.navigate(ChiraRoute.UPDATES.route) }
+                        defaultRamMb = settings.defaultRamMb,
+                        onRamChange = { ram ->
+                            app.appScope.launch { app.settingsRepository.setDefaultRamMb(ram) }
+                        },
+                        downloadThreads = settings.downloadThreads,
+                        onThreadsChange = { t ->
+                            app.appScope.launch { app.settingsRepository.setDownloadThreads(t) }
+                        },
+                        renderer = settings.renderer,
+                        onRendererChange = { r ->
+                            app.appScope.launch { app.settingsRepository.setRenderer(r) }
+                        },
+                        azureClientIdOverride = settings.azureClientIdOverride,
+                        onAzureClientIdChange = { id ->
+                            app.appScope.launch { app.settingsRepository.setAzureClientIdOverride(id) }
+                        },
+                        onOpenRuntimes = { navigateTo(ChiraRoute.RUNTIMES.route) },
+                        onOpenUpdates = { navigateTo(ChiraRoute.UPDATES.route) }
                     )
                 }
             }

@@ -48,7 +48,10 @@ data class LauncherSettings(
     val renderer: String = "mobileglues",
     val azureClientIdOverride: String = "",
     val curseForgeApiKeyOverride: String = "",
-    val autoHideControlsOnHardwareInput: Boolean = true
+    val autoHideControlsOnHardwareInput: Boolean = true,
+    val selectedInstanceId: String = "",
+    val githubRepo: String = "chiragnishad010-cmyk/ChiraLaunch",
+    val githubBranch: String = "main"
 )
 
 @Dao
